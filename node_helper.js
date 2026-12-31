@@ -33,7 +33,7 @@ module.exports = NodeHelper.create({
     }
   },
 
-  async socketNotificationReceived(notification, payload) {
+  socketNotificationReceived(notification, payload) {
     if (notification === "CAST_INIT") {
       if (this.server) {
         // Frontend reloaded: keep the server (and a waiting sender) alive.
@@ -41,18 +41,20 @@ module.exports = NodeHelper.create({
         return;
       }
       if (this._starting) return;
-      this._starting = this._init(payload || {});
-      try {
-        await this._starting;
-      } finally {
-        this._starting = null;
-      }
+      this._starting = this._init(payload || {})
+        .catch((err) => {
+          const message = err && err.message ? err.message : String(err);
+          console.error(`[MMM-CastReceiver] Unexpected initialization error: ${message}`);
+          this.sendSocketNotification("CAST_ERROR", { message: `Initialization failed: ${message}` });
+        })
+        .finally(() => {
+          this._starting = null;
+        });
       return;
     }
 
     if (notification === "CAST_SIGNAL") {
       if (this.server) this.server.relayFromFrontend(payload || {});
-      return;
     }
   },
 
@@ -83,7 +85,7 @@ module.exports = NodeHelper.create({
     const parsedPort = Number(config.port);
     const port =
       Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 8090;
-    const pin = config.pin === undefined || config.pin === null ? "" : String(config.pin);
+    const pin = config.pin === undefined || config.pin === null ? "" : config.pin;
 
     let server;
     try {

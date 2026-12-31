@@ -1,15 +1,15 @@
-## 概要 / Summary
+## Summary
 
-<!-- この PR の変更内容と目的を簡潔に書いてください -->
+<!-- Briefly describe what this PR changes and why -->
 
-## 関連 Issue / Related Issues
+## Related Issues
 
-<!-- 例: Fixes #12 -->
+<!-- Example: Fixes #12 -->
 
-## 確認チェックリスト / Checklist
+## Checklist
 
-- [ ] `npm run check` がエラーなく通る
-- [ ] `npm test` がすべてパスする
-- [ ] `runtime/` 配下の証明書や秘密鍵、`.env` をコミットしていない
-- [ ] 必要に応じて `README.md` / `CHANGELOG.md` を更新した
-- [ ] （該当する場合）実機（MagicMirror² / 送信端末）で動作確認した
+- [ ] `npm run check` passes with no errors
+- [ ] `npm test` passes with no failures
+- [ ] No generated certificates (`runtime/`), private keys, or `.env` files are committed
+- [ ] Updated `README.md` / `README.ja.md` / `CHANGELOG.md` if applicable
+- [ ] Verified on MagicMirror² / real sender device (if applicable)

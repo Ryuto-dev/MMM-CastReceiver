@@ -4,15 +4,21 @@
 
 [![CI](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml/badge.svg)](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org/)
 
 [MagicMirror²](https://magicmirror.builders/) で、PC・Mac・iPhone の画面を **WebRTC** で受け取って全画面表示するためのモジュールです。
 映像の受信を始めると MagicMirror の各モジュールを隠して他の音声を止め、映像だけを全画面で表示します。送信側が終了すると自動で元の画面に戻ります。
 
 - **モジュール単体で完結**：HTTPS/WSS シグナリングサーバー、送信ページ、自己署名証明書の自動生成をすべて `modules/MMM-CastReceiver/` の中に持ちます。
 - **追加アプリ不要**：受信は MagicMirror（Electron/Chromium）内で完結。`ffmpeg` や `uxplay` などの外部プロセスは使いません。
-- **依存は `ws` と `selfsigned` の2つだけ**（どちらも純 JS、apt 追加なし）。
+- **直接依存は `ws` と `selfsigned` の2つだけ**（いずれも純 JS、ネイティブ拡張や apt 追加なし。間接依存も `selfsigned` が利用する純 JS の PKI パッケージのみです）。
 - **MIT ライセンス**。
+
+## スクリーンショット
+
+| 送信ページ | MagicMirror² 全画面受信 |
+| --- | --- |
+| ![送信ページ](docs/sender-page.png) | ![MagicMirror 全画面受信](docs/receiver-fullscreen.png) |
 
 ## 対応環境
 
@@ -65,10 +71,9 @@ MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起�
 共有中は MagicMirror 側で次が行われます。
 
 - 映像を画面全体に表示（アスペクト比を保って `object-fit: contain`、背景は黒、カーソル非表示）
-- MagicMirror の全リージョン（`.region`）を非表示
-- ページ内の他の `<audio>` / `<video>` を一時停止・ミュートし、`speechSynthesis` をキャンセル（`muteOthers: true` のとき）
-- 共有中に追加されたメディア要素も MutationObserver で監視してミュート
-- 終了時に元の状態へ復帰（再生中だったメディアは再開を試みます）
+- `MM.getModules()` の `hide()` / `show()`（`lockString` 付き）で他モジュールを非表示にし、フォールバックとして `.region` も隠すことで Pi の CPU 負荷を抑える
+- ページ内の他の `<audio>` / `<video>` を一時停止・ミュートし、`play`/`volumechange` の再開や `speechSynthesis.speak()` の後続発話を阻止し、遅延追加された要素も `MutationObserver` で監視してミュート（`muteOthers: true` のとき）
+- 終了時に元の状態へ復帰（DOM に残っていて再生中だったメディアは再開を試みます）
 
 ### モジュール間連携（任意）
 
@@ -83,9 +88,9 @@ MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起�
 | --- | --- | --- |
 | `port` | `8090` | HTTPS / WSS サーバーのポート |
 | `bind` | `"0.0.0.0"` | 待ち受けるアドレス。特定の NIC だけにしたい場合は `"192.168.1.107"` など |
-| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | 接続を許可する IPv4 CIDR の配列。**空にすると全拒否**。HTTP（送信ページ）と WebSocket の両方に適用 |
-| `allowedHosts` | `[]` | `Host` ヘッダーで追加許可するホスト名。`host` はこのサーバーのポートに一致、`host:port` は指定ポートに完全一致（リバースプロキシ経由など）。サーバー自身の名前（`localhost`、`127.0.0.1`、`[::1]`、LAN IPv4 アドレス、bind アドレス、ホスト名 / `<ホスト名>.local`）は常に許可 |
-| `pin` | `""` | 送信ページで要求する数字のみの PIN（`0-9`）。空なら不要。同じ IP から 5 回連続で失敗すると 30 秒ロックし、以降失敗が続くたびに 2 倍（最大 5 分）。成功でカウンタをリセット |
+| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | 接続を許可する **IPv4** CIDR の配列。**空にすると全拒否**。HTTP（送信ページ）と WebSocket の両方に適用（`::1` と `::ffff:x.x.x.x` は正規化、ネイティブ IPv6 は非対応） |
+| `allowedHosts` | `[]` | `Host` ヘッダーで追加許可するホスト名。`host` はこのサーバーのポートに一致、`host:port` は指定ポートに完全一致（リバースプロキシ経由など）。サーバー自身の名前（`localhost`、`127.0.0.1`、`[::1]`、仮想 NIC を除く LAN IPv4 アドレス、bind アドレス、ホスト名 / `<ホスト名>.local`）は常に許可 |
+| `pin` | `""` | 送信ページで要求する数字のみの **文字列** PIN（`"0-9"`、例 `"0482"`。先頭ゼロを保つため数値リテラルは拒否）。空なら不要。同じ IP から 5 回連続で失敗すると 30 秒ロックし、以降失敗が続くたびに 2 倍（最大 5 分）。成功でカウンタをリセット |
 | `audio` | `false` | `true` で送信側の音声も再生。送信ページで「音声も送る」をチェックした場合のみ音声が届く |
 | `muteOthers` | `true` | 共有中にページ内の他のメディアを停止・ミュートする |
 | `receiverName` | `"MagicMirror"` | 送信ページに表示する受信機名 |
@@ -96,14 +101,16 @@ MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起�
 
 ## 証明書について
 
-- 初回起動時に `runtime/cert.pem` と `runtime/key.pem`（秘密鍵は 0600）を自動生成します。有効期限は 10 年で、`localhost`、ホスト名、`<ホスト名>.local`、およびその時点の LAN IPv4 アドレスを SAN に含めます。
+- 初回起動時に `runtime/cert.pem` と `runtime/key.pem`（秘密鍵は 0600）を自動生成します。有効期限は 10 年（時計ズレ対策として `notBefore` を 24 時間前倒し）で、`localhost`、ホスト名、`<ホスト名>.local`、および仮想 NIC を除く LAN IPv4 アドレスを SAN に含めます。
+- 既存の証明書は起動時に健全性・有効期限を検証し、破損・鍵不一致・期限切れ・残り 30 日以内の場合は自動再生成します。
 - 端末側で毎回の警告を避けたい場合は、`mkcert` などで作った証明書を `tlsCert` / `tlsKey` に指定するか、端末の信頼済みルートに `runtime/cert.pem` を追加してください。
 - IP アドレスが変わると SAN と一致しなくなるため、警告を消したい場合は証明書を作り直すか `tlsCert` / `tlsKey` を指定してください。
 - `runtime/` は `.gitignore` 済みです。証明書をリポジトリにコミットしないでください。
 
 ## セキュリティ
 
-- 待ち受けは既定で全インターフェースですが、`allowedSubnets` による送信元 IPv4 制限を HTTP・WebSocket の両方で行います。既定ではプライベート IP とループバックのみ許可します。
+- 待ち受けは既定で全インターフェースですが、`allowedSubnets` による送信元 **IPv4** 制限を HTTP・WebSocket の両方で行います（ネイティブ IPv6 は非対応、`::1` と `::ffff:x.x.x.x` は IPv4 に正規化）。既定ではプライベート IP とループバックのみ許可します。
+- レスポンスには `Content-Security-Policy`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy: display-capture=(self)` を付与します。
 - HTTP リクエストと WebSocket ハンドシェイクの `Host` ヘッダーは、サーバー自身の名前（`localhost`、`127.0.0.1`、`[::1]`、LAN IPv4 アドレス、ホスト名 / `.local`、または `allowedHosts`）＋サーバーのポートに一致するもののみ許可し、それ以外は `403` で拒否します（DNS リバインディング対策）。
 - WebSocket ハンドシェイクは `Origin` ヘッダーがある場合、検証済みの `Host` と完全一致する `https://<host>` のみ許可します（クロスサイト WebSocket ハイジャック対策）。`Origin` ヘッダーのないブラウザ以外のクライアント（CLI ツールなど）は許可します。
 - シグナリングは WSS（TLS）、映像・音声は WebRTC の DTLS-SRTP で暗号化されます。STUN/TURN は使わず、LAN 内のホスト候補のみで P2P 接続します。
@@ -176,8 +183,9 @@ MMM-CastReceiver/
 - AirPlay（iPhone 標準の画面ミラーリング）は非対応です。iOS 26 以前の iPhone や、AirPlay をどうしても使いたい場合は別プロセスの `uxplay` が必要になります。本モジュールはコア機能に影響を与えずに後からオプション連携を追加できる構成にしていますが、v0.1 では含みません。
 - `audio: true` の音声キャプチャはブラウザ・OS によって対応状況が異なります（Chrome/Edge はタブ音声やシステム音声の共有に対応、Safari は制限あり）。
 - 受信は1台の送信元のみ。複数同時共有はできません。
+- アクセス制限（`allowedSubnets`）は **IPv4 限定**です。`::1` および IPv4 射影アドレス `::ffff:x.x.x.x` は正規化されますが、ネイティブ IPv6 は許可されません。
 - MagicMirror のフロントエンドを同時に複数ブラウザで開いている場合、各クライアントが `offer` を受信して応答が競合する可能性があります（通常は MagicMirror 本体画面 1 台での利用を想定しています）。
-- 解像度・フレームレートは送信側ブラウザの画面共有に依存します（送信ページでフレームレート上限 30fps を要求）。
+- 解像度・フレームレートは送信側ブラウザの画面共有に依存します（送信ページで上限 1920×1080・30fps・4Mbps を要求）。
 
 ## 開発
 

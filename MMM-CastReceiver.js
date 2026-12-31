@@ -1,4 +1,4 @@
-/* global Module, Log */
+/* global Module, Log, MM */
 
 /*
  * MMM-CastReceiver
@@ -10,7 +10,9 @@
 
 const CONNECT_TIMEOUT_MS = 15000;
 const ICE_GATHERING_TIMEOUT_MS = 2500;
+const ICE_RESTART_DELAY_MS = 2500;
 const DISCONNECT_GRACE_MS = 8000;
+const ICE_RESTART_GRACE_MS = 8000;
 
 function waitForIceGathering(pc, timeoutMs) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
@@ -40,7 +42,10 @@ Module.register("MMM-CastReceiver", {
     // Only devices in these IPv4 CIDR ranges may connect. Empty = deny all.
     allowedSubnets: ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"],
 
-    // Optional PIN required on the sender page. Empty = no PIN.
+    // Extra Host header values to accept (e.g. behind a reverse proxy).
+    allowedHosts: [],
+
+    // Optional digits-only string PIN required on the sender page (e.g. "0482"). Empty = no PIN.
     pin: "",
 
     // Receive audio from the sender (default false = video only, muted).
@@ -80,13 +85,18 @@ Module.register("MMM-CastReceiver", {
     this._savedMedia = null;
     this._mutedElements = null;
     this._mediaObserver = null;
+    this._onMediaEvent = null;
+    this._speechPatched = false;
+    this._origSpeechSpeak = null;
+    this._speechHadOwnSpeak = false;
+    this._hiddenModules = null;
     this._connectTimer = null;
     this._disconnectTimer = null;
+    this._iceRestartTimer = null;
+    this._iceRestartAttempted = false;
+    this._offerSeq = 0;
     this._castConnected = false;
     this._lastStatus = null;
-
-    // Remember our own instance on window for easier debugging in DevTools.
-    window.__mmmCastReceiver = this;
 
     this._buildOverlay();
     this.sendSocketNotification("CAST_INIT", { ...this.config });
@@ -104,10 +114,7 @@ Module.register("MMM-CastReceiver", {
     if (notification !== "CAST_SIGNAL" || !payload || typeof payload !== "object") return;
 
     if (payload.type === "offer") {
-      this._handleOffer(payload).catch((err) => {
-        Log.error(`[MMM-CastReceiver] Failed to handle offer: ${err && err.message ? err.message : err}`);
-        this._stopLocal("negotiation-failed");
-      });
+      this._handleOffer(payload);
     } else if (payload.type === "stop") {
       this._handleRemoteStop(payload.reason);
     }
@@ -141,7 +148,7 @@ Module.register("MMM-CastReceiver", {
     ring.className = "mmm-cast-spinner-ring";
     const text = document.createElement("div");
     text.className = "mmm-cast-spinner-text";
-    text.textContent = "接続中…";
+    text.textContent = "Connecting…";
     spinner.appendChild(ring);
     spinner.appendChild(text);
 
@@ -170,6 +177,7 @@ Module.register("MMM-CastReceiver", {
       document.body.classList.add("mmm-cast-active");
       this._overlay.classList.add("visible");
       this._overlay.setAttribute("aria-hidden", "false");
+      this._hideOtherModules();
       if (this.config.muteOthers) this._muteOtherMedia();
       this.sendNotification("SCREENCAST_STARTED");
     }
@@ -188,11 +196,67 @@ Module.register("MMM-CastReceiver", {
       }
       this._video.srcObject = null;
     }
-    document.body.classList.remove("mmm-cast-active");
     this._restoreOtherMedia();
+    this._showOtherModules();
+    document.body.classList.remove("mmm-cast-active");
     if (this._inCastMode) {
       this._inCastMode = false;
       this.sendNotification("SCREENCAST_STOPPED");
+    }
+  },
+
+  _hideOtherModules() {
+    if (typeof MM === "undefined" || typeof MM.getModules !== "function") return;
+    if (!this._hiddenModules) this._hiddenModules = [];
+    const lockString = this.identifier || "MMM-CastReceiver";
+    try {
+      const modules = MM.getModules();
+      for (const mod of modules) {
+        if (!mod || mod === this) continue;
+        if (this.identifier && mod.identifier === this.identifier) continue;
+        if (typeof mod.hide !== "function") continue;
+        try {
+          mod.hide(0, () => {}, { lockString });
+          this._hiddenModules.push(mod);
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  },
+
+  _showOtherModules() {
+    if (!this._hiddenModules) return;
+    const lockString = this.identifier || "MMM-CastReceiver";
+    for (const mod of this._hiddenModules) {
+      try {
+        if (typeof mod.show === "function") {
+          mod.show(0, () => {}, { lockString });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    this._hiddenModules = null;
+  },
+
+  _silenceMediaElement(el) {
+    if (!el || el === this._video) return;
+    if (!this._savedMedia) {
+      this._savedMedia = [];
+      this._mutedElements = new WeakSet();
+    }
+    if (!this._mutedElements.has(el)) {
+      this._mutedElements.add(el);
+      this._savedMedia.push({ el, muted: el.muted, paused: el.paused });
+    }
+    try {
+      if (!el.paused) el.pause();
+      el.muted = true;
+    } catch {
+      /* ignore */
     }
   },
 
@@ -201,21 +265,38 @@ Module.register("MMM-CastReceiver", {
       this._savedMedia = [];
       this._mutedElements = new WeakSet();
     }
-    const silence = (el) => {
-      if (!el || el === this._video || this._mutedElements.has(el)) return;
-      this._mutedElements.add(el);
-      this._savedMedia.push({ el, muted: el.muted, paused: el.paused });
-      try {
-        if (!el.paused) el.pause();
-        el.muted = true;
-      } catch {
-        /* ignore */
-      }
-    };
 
-    document.querySelectorAll("audio, video").forEach(silence);
+    document.querySelectorAll("audio, video").forEach((el) => this._silenceMediaElement(el));
+
+    // Re-silence media elements that modules try to play or unmute during a cast.
+    if (!this._onMediaEvent) {
+      this._onMediaEvent = (event) => {
+        if (!this._inCastMode) return;
+        const target = event && event.target;
+        if (!target || target === this._video) return;
+        if (target.matches && target.matches("audio, video")) {
+          if (!target.paused || !target.muted) {
+            this._silenceMediaElement(target);
+          }
+        }
+      };
+      document.addEventListener("play", this._onMediaEvent, true);
+      document.addEventListener("volumechange", this._onMediaEvent, true);
+    }
+
+    // Cancel ongoing speech and block new speechSynthesis.speak() calls while casting.
     try {
-      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      if (window.speechSynthesis) {
+        if (typeof window.speechSynthesis.cancel === "function") {
+          window.speechSynthesis.cancel();
+        }
+        if (!this._speechPatched && typeof window.speechSynthesis.speak === "function") {
+          this._speechHadOwnSpeak = Object.prototype.hasOwnProperty.call(window.speechSynthesis, "speak");
+          this._origSpeechSpeak = window.speechSynthesis.speak;
+          window.speechSynthesis.speak = () => {};
+          this._speechPatched = true;
+        }
+      }
     } catch {
       /* ignore */
     }
@@ -227,8 +308,10 @@ Module.register("MMM-CastReceiver", {
         for (const mutation of mutations) {
           for (const node of mutation.addedNodes) {
             if (!node || node.nodeType !== 1) continue;
-            if (node.matches && node.matches("audio, video")) silence(node);
-            if (node.querySelectorAll) node.querySelectorAll("audio, video").forEach(silence);
+            if (node.matches && node.matches("audio, video")) this._silenceMediaElement(node);
+            if (node.querySelectorAll) {
+              node.querySelectorAll("audio, video").forEach((el) => this._silenceMediaElement(el));
+            }
           }
         }
       });
@@ -237,6 +320,27 @@ Module.register("MMM-CastReceiver", {
   },
 
   _restoreOtherMedia() {
+    if (this._onMediaEvent) {
+      document.removeEventListener("play", this._onMediaEvent, true);
+      document.removeEventListener("volumechange", this._onMediaEvent, true);
+      this._onMediaEvent = null;
+    }
+    if (this._speechPatched) {
+      try {
+        if (window.speechSynthesis) {
+          if (this._speechHadOwnSpeak) {
+            window.speechSynthesis.speak = this._origSpeechSpeak;
+          } else {
+            delete window.speechSynthesis.speak;
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      this._speechPatched = false;
+      this._origSpeechSpeak = null;
+      this._speechHadOwnSpeak = false;
+    }
     if (this._mediaObserver) {
       this._mediaObserver.disconnect();
       this._mediaObserver = null;
@@ -260,16 +364,50 @@ Module.register("MMM-CastReceiver", {
   // ── WebRTC signaling ───────────────────────────────────────
 
   async _handleOffer(msg) {
+    this._offerSeq += 1;
+    const seq = this._offerSeq;
+    const isIceRestart = Boolean(msg && msg.iceRestart);
+    const shouldUnmute = Boolean(this.config.audio && msg && msg.audio);
+
+    this._enterCastMode();
+
+    // Try in-place ICE restart on the existing peer when stable.
+    if (isIceRestart && this._pc && this._pc.signalingState === "stable") {
+      const existingPc = this._pc;
+      this._shouldUnmute = shouldUnmute;
+      try {
+        await existingPc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+        if (this._offerSeq !== seq || this._pc !== existingPc) return;
+        const answer = await existingPc.createAnswer();
+        if (this._offerSeq !== seq || this._pc !== existingPc) return;
+        await existingPc.setLocalDescription(answer);
+        if (this._offerSeq !== seq || this._pc !== existingPc) return;
+        await waitForIceGathering(existingPc, ICE_GATHERING_TIMEOUT_MS);
+        if (this._offerSeq !== seq || this._pc !== existingPc) return;
+        this.sendSocketNotification("CAST_SIGNAL", {
+          type: "answer",
+          sdp: existingPc.localDescription.sdp
+        });
+        this._armConnectTimer(existingPc);
+        return;
+      } catch (err) {
+        if (this._offerSeq !== seq || this._pc !== existingPc) return;
+        Log.warn(
+          `[MMM-CastReceiver] In-place ICE restart failed, recreating peer: ${err && err.message ? err.message : err}`
+        );
+      }
+    }
+
     // Tear down any previous peer, but keep cast mode active.
     this._closePeer();
-    this._enterCastMode();
     if (this._overlay) this._overlay.classList.remove("playing");
     if (this._video) this._video.srcObject = null;
     this._castConnected = false;
+    this._iceRestartAttempted = isIceRestart;
+    this._shouldUnmute = shouldUnmute;
 
     const pc = new RTCPeerConnection({ iceServers: [] });
     const fallbackStream = new MediaStream();
-    const shouldUnmute = Boolean(this.config.audio && msg.audio);
     this._pc = pc;
 
     pc.ontrack = (event) => {
@@ -283,10 +421,11 @@ Module.register("MMM-CastReceiver", {
         this._video.srcObject = stream;
       }
       if (event.track.kind === "video" || this._video.paused) {
-        this._video.muted = !shouldUnmute;
+        this._video.muted = !this._shouldUnmute;
         const p = this._video.play();
         if (p && typeof p.catch === "function") {
           p.catch((err) => {
+            if (this._pc !== pc) return;
             if (this._video && !this._video.muted) {
               // Autoplay policies may reject unmuted playback; fall back to muted video.
               Log.warn(
@@ -308,14 +447,35 @@ Module.register("MMM-CastReceiver", {
       const state = pc.connectionState;
       if (state === "connected") {
         this._castConnected = true;
+        this._iceRestartAttempted = false;
         this._clearConnectTimer();
         this._clearDisconnectTimer();
+        this._clearIceRestartTimer();
       } else if (state === "failed") {
-        this._stopLocal("connection-failed");
+        this._clearIceRestartTimer();
+        this._clearDisconnectTimer();
+        if (!this._iceRestartAttempted) {
+          this._iceRestartAttempted = true;
+          this.sendSocketNotification("CAST_SIGNAL", { type: "ice-restart" });
+          this._disconnectTimer = setTimeout(() => {
+            if (this._pc === pc && pc.connectionState !== "connected") {
+              this._stopLocal("connection-failed");
+            }
+          }, ICE_RESTART_GRACE_MS);
+        } else {
+          this._stopLocal("connection-failed");
+        }
       } else if (state === "disconnected") {
         this._clearDisconnectTimer();
+        this._clearIceRestartTimer();
+        this._iceRestartTimer = setTimeout(() => {
+          if (this._pc === pc && pc.connectionState === "disconnected" && !this._iceRestartAttempted) {
+            this._iceRestartAttempted = true;
+            this.sendSocketNotification("CAST_SIGNAL", { type: "ice-restart" });
+          }
+        }, ICE_RESTART_DELAY_MS);
         this._disconnectTimer = setTimeout(() => {
-          if (this._pc === pc && pc.connectionState === "disconnected") {
+          if (this._pc === pc && pc.connectionState !== "connected") {
             this._stopLocal("connection-lost");
           }
         }, DISCONNECT_GRACE_MS);
@@ -324,16 +484,20 @@ Module.register("MMM-CastReceiver", {
 
     try {
       await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+      if (this._offerSeq !== seq || this._pc !== pc) return;
       const answer = await pc.createAnswer();
+      if (this._offerSeq !== seq || this._pc !== pc) return;
       await pc.setLocalDescription(answer);
+      if (this._offerSeq !== seq || this._pc !== pc) return;
       await waitForIceGathering(pc, ICE_GATHERING_TIMEOUT_MS);
-      if (this._pc !== pc) return;
+      if (this._offerSeq !== seq || this._pc !== pc) return;
       this.sendSocketNotification("CAST_SIGNAL", {
         type: "answer",
         sdp: pc.localDescription.sdp
       });
       this._armConnectTimer(pc);
     } catch (err) {
+      if (this._offerSeq !== seq || this._pc !== pc) return;
       Log.error(`[MMM-CastReceiver] WebRTC negotiation error: ${err && err.message ? err.message : err}`);
       this._stopLocal("negotiation-failed");
     }
@@ -362,10 +526,19 @@ Module.register("MMM-CastReceiver", {
     }
   },
 
+  _clearIceRestartTimer() {
+    if (this._iceRestartTimer) {
+      clearTimeout(this._iceRestartTimer);
+      this._iceRestartTimer = null;
+    }
+  },
+
   _closePeer() {
     this._clearConnectTimer();
     this._clearDisconnectTimer();
+    this._clearIceRestartTimer();
     this._castConnected = false;
+    this._iceRestartAttempted = false;
     const pc = this._pc;
     this._pc = null;
     if (pc) {

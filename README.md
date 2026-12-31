@@ -4,14 +4,20 @@
 
 [![CI](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml/badge.svg)](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org/)
 
 A [MagicMirror²](https://magicmirror.builders/) module that receives the screen of a PC, Mac or iPhone over **WebRTC** and shows it fullscreen. While a cast is being received, the module hides the other MagicMirror modules and silences other audio, so only the shared screen is shown. When the sender stops, the original screen comes back automatically.
 
 - **Self-contained** — the HTTPS/WSS signaling server, the sender web page and automatic self-signed certificate generation all live inside `modules/MMM-CastReceiver/`.
 - **No extra apps** — receiving happens inside MagicMirror (Electron/Chromium). No external processes such as `ffmpeg` or `uxplay` are used.
-- **Only two direct dependencies**: `ws` and `selfsigned` (both pure JavaScript, no apt packages).
+- **Only two direct dependencies**: `ws` and `selfsigned` (both pure JavaScript, no native addons or apt packages; transitive dependencies are pure-JS PKI packages from `selfsigned`).
 - **MIT licensed**.
+
+## Screenshots
+
+| Sender web page | MagicMirror² fullscreen receiver |
+| --- | --- |
+| ![Sender web page](docs/sender-page.png) | ![MagicMirror fullscreen receiver](docs/receiver-fullscreen.png) |
 
 ## Supported environments
 
@@ -64,10 +70,9 @@ Restart MagicMirror. `node_helper` starts the HTTPS server and prints the sender
 While casting, MagicMirror does the following:
 
 - Shows the video fullscreen (keeps aspect ratio with `object-fit: contain`, black background, cursor hidden)
-- Hides all MagicMirror regions (`.region`)
-- Pauses and mutes other `<audio>` / `<video>` elements in the page and cancels `speechSynthesis` (when `muteOthers: true`)
-- Watches for media elements added during the cast with a MutationObserver and mutes them too
-- Restores everything when the cast ends (media that was playing is resumed)
+- Hides other MagicMirror modules via `MM.getModules()` (`hide()`/`show()` with `lockString`) and hides regions (`.region`) as a fallback, reducing Pi CPU usage while casting
+- Pauses and mutes other `<audio>` / `<video>` elements in the page, intercepts `play`/`volumechange` attempts and `speechSynthesis.speak()` calls, and watches for lazily added media with a `MutationObserver` (when `muteOthers: true`)
+- Restores modules and media when the cast ends (connected media that was playing is resumed)
 
 ### Inter-module notifications (optional)
 
@@ -82,9 +87,9 @@ The module sends MagicMirror notifications when a cast starts and stops, so othe
 | --- | --- | --- |
 | `port` | `8090` | Port of the HTTPS / WSS server |
 | `bind` | `"0.0.0.0"` | Address to listen on. To restrict to one NIC, set e.g. `"192.168.1.107"` |
-| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | Array of IPv4 CIDRs allowed to connect. **An empty array denies everything.** Applied to both HTTP (sender page) and WebSocket |
-| `allowedHosts` | `[]` | Extra host names accepted in the `Host` header, as `host` (matches this server's port) or `host:port` (matches that exact port, e.g. behind a reverse proxy). The server's own names are always accepted: `localhost`, `127.0.0.1`, `[::1]`, its LAN IPv4 addresses, the bound address and the machine hostname / `<hostname>.local` |
-| `pin` | `""` | Digits-only PIN (`0-9`) requested on the sender page. Empty = not required. After 5 consecutive failed attempts from one IP, PIN entry is locked for 30 s, doubling on further failures (up to 5 min); a correct PIN resets the counter |
+| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | Array of **IPv4** CIDRs allowed to connect. **An empty array denies everything.** Applied to both HTTP (sender page) and WebSocket (`::1` and `::ffff:x.x.x.x` are normalized; native IPv6 is not matched) |
+| `allowedHosts` | `[]` | Extra host names accepted in the `Host` header, as `host` (matches this server's port) or `host:port` (matches that exact port, e.g. behind a reverse proxy). The server's own names are always accepted: `localhost`, `127.0.0.1`, `[::1]`, its non-virtual LAN IPv4 addresses, the bound address and the machine hostname / `<hostname>.local` |
+| `pin` | `""` | Digits-only **string** PIN (`"0-9"`, e.g. `"0482"` — numeric literals are rejected so leading zeros are preserved). Empty = not required. After 5 consecutive failed attempts from one IP, PIN entry is locked for 30 s, doubling on further failures (up to 5 min); a correct PIN resets the counter |
 | `audio` | `false` | `true` plays audio from the sender. Audio is only sent if "Share audio too" is checked on the sender page |
 | `muteOthers` | `true` | Pause and mute other media in the page while casting |
 | `receiverName` | `"MagicMirror"` | Receiver name shown on the sender page |
@@ -95,14 +100,16 @@ The module sends MagicMirror notifications when a cast starts and stops, so othe
 
 ## About the certificate
 
-- On first start, `runtime/cert.pem` and `runtime/key.pem` (private key mode 0600) are generated automatically. They are valid for 10 years and include `localhost`, the hostname, `<hostname>.local` and the LAN IPv4 addresses at the time of generation in their SANs.
+- On first start, `runtime/cert.pem` and `runtime/key.pem` (private key mode 0600) are generated automatically. They are valid for 10 years (with `notBefore` backdated by 24 h to tolerate clock skew) and include `localhost`, the hostname, `<hostname>.local` and the machine's non-virtual LAN IPv4 addresses in their SANs.
+- Existing runtime certificates are validated on startup and automatically regenerated if corrupted, mismatched, expired, or expiring within 30 days.
 - To avoid the warning on each device, supply a certificate made with `mkcert` etc. via `tlsCert` / `tlsKey`, or add `runtime/cert.pem` to the device's trusted root store.
 - If the IP address changes, the certificate SANs no longer match; regenerate the certificate or set `tlsCert` / `tlsKey` if you want to keep the warning away.
 - `runtime/` is in `.gitignore`. Never commit certificates to the repository.
 
 ## Security
 
-- The listener defaults to all interfaces, but `allowedSubnets` restricts the source IPv4 addresses for both HTTP and WebSocket. By default only private IPs and loopback are allowed.
+- The listener defaults to all interfaces, but `allowedSubnets` restricts the source **IPv4** addresses for both HTTP and WebSocket (native IPv6 is not matched; `::1` and `::ffff:x.x.x.x` are normalized to IPv4). By default only private IPs and loopback are allowed.
+- Responses include `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy: display-capture=(self)`.
 - Every HTTP request and WebSocket handshake must carry a `Host` header that is one of the server's own names (`localhost`, `127.0.0.1`, `[::1]`, its LAN IPv4 addresses, hostname / `.local`, or an entry in `allowedHosts`) with the server's port. Anything else is rejected with `403` (DNS rebinding protection).
 - WebSocket handshakes that send an `Origin` header are accepted only when it is exactly `https://<host>` of the validated `Host` (cross-site WebSocket hijacking protection). Handshakes without an `Origin` header — non-browser clients such as CLI tools — are accepted.
 - Signaling uses WSS (TLS), and video/audio are encrypted with WebRTC DTLS-SRTP. No STUN/TURN is used; P2P connections use LAN host candidates only.
@@ -175,9 +182,10 @@ MMM-CastReceiver/
 
 - AirPlay (the standard iPhone screen mirroring) is not supported. For iPhones on iOS 26 or earlier, or if you want AirPlay, the separate `uxplay` process is required. The module is structured so optional integration can be added later without affecting the core, but v0.1 does not include it.
 - `audio: true` capture support differs by browser / OS (Chrome/Edge support tab audio and system audio sharing; Safari has limits).
-- Only one sender at a time. Multiple simultaneous shares are not possible.
+- Only one sender can cast at a time. Multiple simultaneous shares are not possible.
+- Access control (`allowedSubnets`) is **IPv4 only**. `::1` and IPv4-mapped `::ffff:x.x.x.x` are normalized to IPv4, while native IPv6 addresses are rejected unless explicitly handled by a reverse proxy.
 - If the MagicMirror frontend is open in several browsers at once, each client receives the `offer` and answers may conflict (normally a single MagicMirror display is assumed).
-- Resolution and frame rate depend on the sender browser's screen sharing (the sender page requests a 30 fps cap).
+- Resolution and frame rate depend on the sender browser's screen sharing (the sender page requests up to 1920×1080, 30 fps, and a 4 Mbps bitrate cap).
 
 ## Development
 

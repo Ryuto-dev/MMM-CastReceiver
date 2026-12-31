@@ -15,7 +15,7 @@
     "url": "https://github.com/Ryuto-dev/MMM-CastReceiver/issues"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "keywords": [
     "MagicMirror",
@@ -27,7 +27,7 @@
     "presentation"
   ],
   "scripts": {
-    "check": "node --check MMM-CastReceiver.js && node --check node_helper.js && node --check lib/cast-server.js && node --check lib/certs.js && node --check lib/network.js && node --check public/sender.js",
+    "check": "node --check MMM-CastReceiver.js && node --check node_helper.js && node --check lib/cast-server.js && node --check lib/certs.js && node --check lib/network.js && node --check public/sender.js && node --check example/config.snippet.js",
     "test": "node --test"
   },
   "dependencies": {

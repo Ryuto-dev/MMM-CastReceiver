@@ -1,33 +1,33 @@
 # Security Policy
 
-## サポート対象バージョン
+## Supported Versions
 
-| バージョン | サポート状況 |
+| Version | Supported |
 | --- | --- |
-| `0.1.x` | サポート中 |
+| `0.1.x` | Yes |
 
-## セキュリティモデルについて
+## Security Model
 
-MMM-CastReceiver は **信頼できる LAN 内での利用のみ** を想定しています。
+MMM-CastReceiver is designed for **trusted local networks (LAN) only**.
 
-- HTTPS / WSS および WebRTC（DTLS-SRTP）で通信を暗号化します。
-- `allowedSubnets` による IPv4 CIDR 制限を HTTP と WebSocket の両方に適用します（空配列は全拒否）。
-- HTTP リクエストと WebSocket ハンドシェイクの `Host` ヘッダーを検証し、サーバー自身のアドレス（`localhost` / `127.0.0.1` / `[::1]` / LAN IPv4 アドレス / ホスト名・`.local` / `allowedHosts`）＋サーバーのポート以外は `403` で拒否します（DNS リバインディング対策）。
-- WebSocket ハンドシェイクは `Origin` ヘッダーがある場合、`https://<Host>` と完全一致するもののみ許可します（クロスサイト WebSocket ハイジャック対策）。`Origin` なしの非ブラウザクライアントは許可します。
-- PIN（任意・数字のみ）は SHA-256 ハッシュ同士を `crypto.timingSafeEqual` で比較します。失敗はクライアント IP ごとに数え、5 回連続で失敗すると 30 秒ロックし、以降は失敗ごとに 2 倍（最大 5 分）に延びます。ロック中は正しい PIN でも拒否し、成功でカウンタをリセットします（ロック状態はメモリ上のみで、再起動で消えます）。
-- **インターネットへのポート公開はしないでください。** 外部から利用する場合は Tailscale 等の VPN 経由で利用し、`allowedSubnets` に必要な範囲のみを追加してください。
+- Signaling uses HTTPS / WSS, and media streams are encrypted with WebRTC (DTLS-SRTP).
+- `allowedSubnets` enforces an IPv4 CIDR allowlist on both HTTP requests and WebSocket handshakes (an empty array denies everything). Native IPv6 addresses are not matched by `allowedSubnets` (`::1` and IPv4-mapped `::ffff:x.x.x.x` are normalized to IPv4).
+- Every HTTP request and WebSocket handshake must carry a `Host` header matching one of the server's own names (`localhost`, `127.0.0.1`, `[::1]`, its non-virtual LAN IPv4 addresses, the bound address, hostname / `.local`, or entries in `allowedHosts`) with the server's port. Other hosts are rejected with `403` (DNS rebinding protection).
+- WebSocket handshakes that include an `Origin` header must match `https://<Host>` exactly (cross-site WebSocket hijacking protection). Non-browser clients without an `Origin` header are accepted.
+- Optional PINs are digits-only strings (`"0-9"`) compared via SHA-256 hash + `crypto.timingSafeEqual`. Failed attempts are counted per client IP: 5 consecutive failures lock PIN entry for 30 s, doubling on each further failure up to 5 min. While locked, even the correct PIN is refused. A successful PIN resets the counter. Lockout state is stored in memory only and is cleared on restart.
+- Responses include `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy: display-capture=(self)`.
+- **Do not expose this port to the internet.** For remote access, use a VPN such as Tailscale and add only the required subnet to `allowedSubnets`.
 
-## 脆弱性の報告
+## Reporting a Vulnerability
 
-セキュリティ上の脆弱性を発見した場合は、**公開 Issue や Pull Request は作成せず**、以下のいずれかの方法でご連絡ください。
+If you discover a security vulnerability, **do not open a public issue or pull request**. Instead, report it privately via GitHub Security Advisories:
 
-- GitHub Security Advisories（推奨）:
-  https://github.com/Ryuto-dev/MMM-CastReceiver/security/advisories/new
+- https://github.com/Ryuto-dev/MMM-CastReceiver/security/advisories/new
 
-報告の際は、以下の情報を含めていただけると迅速な調査に役立ちます。
+Please include:
 
-- 問題の概要と影響範囲
-- 再現手順（可能であれば最小構成）
-- 使用バージョンと環境（OS / Node.js / MagicMirror²）
+- A concise description of the issue and its potential impact
+- Steps to reproduce (minimal setup if possible)
+- Your environment (OS, Node.js version, MagicMirror² version, browser)
 
-内容を確認のうえ、できるだけ速やかに対応・回答します。
+We will review your report and respond as promptly as possible.

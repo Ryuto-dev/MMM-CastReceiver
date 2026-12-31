@@ -2,8 +2,16 @@
   "use strict";
 
   const ICE_TIMEOUT_MS = 2500;
+  const ANSWER_TIMEOUT_MS = 15000;
+  const CONNECT_TIMEOUT_MS = 15000;
+  const ICE_RESTART_DELAY_MS = 2500;
+  const DISCONNECT_GRACE_MS = 8000;
   const RECONNECT_DELAY_MS = 3000;
   const BUSY_RETRY_DELAY_MS = 5000;
+  const MAX_VIDEO_WIDTH = 1920;
+  const MAX_VIDEO_HEIGHT = 1080;
+  const MAX_VIDEO_FPS = 30;
+  const MAX_VIDEO_BITRATE_BPS = 4_000_000;
 
   const LANG = (navigator.language || "ja").toLowerCase().startsWith("ja") ? "ja" : "en";
 
@@ -44,6 +52,7 @@
       errWsError: "サーバーに接続できませんでした。",
       errWsClosed: "サーバーとの接続が切れました。",
       errConnectionFailed: "MagicMirror との映像接続に失敗しました。",
+      errNoAnswer: "MagicMirror からの応答がありませんでした（フロントエンドが起動しているか確認してください）。",
       errReceiverTimeout: "MagicMirror との接続がタイムアウトしました。",
       errReceiverNegotiation: "MagicMirror 側で接続処理に失敗しました。",
       errReceiverReconnected: "MagicMirror が再読み込みされたため共有を終了しました。",
@@ -86,6 +95,7 @@
       errWsError: "Could not connect to the server.",
       errWsClosed: "The connection to the server was closed.",
       errConnectionFailed: "Failed to establish the video connection to MagicMirror.",
+      errNoAnswer: "No response from MagicMirror (make sure the frontend is running).",
       errReceiverTimeout: "Connection to MagicMirror timed out.",
       errReceiverNegotiation: "MagicMirror failed to negotiate the connection.",
       errReceiverReconnected: "Sharing stopped because MagicMirror reloaded.",
@@ -142,6 +152,13 @@
   let fatalClose = false;
   let retryQuietly = false;
   let reconnectTimer = null;
+  let answerTimer = null;
+  let connectTimer = null;
+  let disconnectTimer = null;
+  let iceRestartTimer = null;
+  let iceRestartCount = 0;
+  let picking = false;
+  let peerConnected = false;
   let pageUnloading = false;
 
   function wsIsOpen() {
@@ -180,12 +197,12 @@
     const connected = wsIsOpen();
     const sharing = Boolean(stream || pc);
 
-    els.shareBtn.disabled = !(ready && connected && !sharing);
+    els.shareBtn.disabled = !(ready && connected && !sharing && !picking);
     els.shareBtn.hidden = sharing;
     els.stopBtn.hidden = !sharing;
 
     els.pinRow.hidden = !(pinRequired && !ready);
-    els.audioRow.hidden = !(serverAudio && ready && !sharing);
+    els.audioRow.hidden = !(serverAudio && ready && !sharing && !picking);
   }
 
   // ── WebSocket connection ───────────────────────────────────
@@ -305,6 +322,13 @@
         break;
       }
 
+      case "ice-restart": {
+        if (pc && stream) {
+          restartIce(pc).catch(() => {});
+        }
+        break;
+      }
+
       case "stop": {
         if (pc || stream) {
           stopLocal(false);
@@ -407,12 +431,112 @@
     });
   }
 
+  function clearPeerTimers() {
+    if (answerTimer) {
+      clearTimeout(answerTimer);
+      answerTimer = null;
+    }
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
+    if (disconnectTimer) {
+      clearTimeout(disconnectTimer);
+      disconnectTimer = null;
+    }
+    if (iceRestartTimer) {
+      clearTimeout(iceRestartTimer);
+      iceRestartTimer = null;
+    }
+  }
+
+  function armAnswerTimer(conn) {
+    if (answerTimer) clearTimeout(answerTimer);
+    answerTimer = setTimeout(() => {
+      answerTimer = null;
+      if (pc === conn && conn.signalingState === "have-local-offer") {
+        setError(t.errNoAnswer);
+        stopLocal(true);
+        if (ready) setStatus("ready", t.statusReady);
+      }
+    }, ANSWER_TIMEOUT_MS);
+  }
+
+  function armConnectTimer(conn) {
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      connectTimer = null;
+      if (pc === conn && !peerConnected) {
+        setError(t.errConnectionFailed);
+        stopLocal(true);
+        if (ready) setStatus("ready", t.statusReady);
+      }
+    }, CONNECT_TIMEOUT_MS);
+  }
+
+  async function applyVideoBitrateCap(conn, maxBitrateBps) {
+    if (!conn || typeof conn.getSenders !== "function") return;
+    for (const sender of conn.getSenders()) {
+      if (!sender || !sender.track || sender.track.kind !== "video") continue;
+      if (typeof sender.getParameters !== "function" || typeof sender.setParameters !== "function") continue;
+      try {
+        const params = sender.getParameters() || {};
+        if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        params.encodings[0].maxBitrate = maxBitrateBps;
+        params.encodings[0].maxFramerate = MAX_VIDEO_FPS;
+        params.degradationPreference = "maintain-resolution";
+        await sender.setParameters(params);
+      } catch {
+        /* optional: not supported on every browser */
+      }
+    }
+  }
+
   async function applyAnswer(msg) {
-    if (!pc || pc.signalingState !== "have-local-offer") return;
+    const conn = pc;
+    if (!conn || conn.signalingState !== "have-local-offer") return;
     if (typeof msg.sdp !== "string" || !msg.sdp.startsWith("v=0")) return;
     try {
-      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      await conn.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      if (pc !== conn) return;
+      if (answerTimer) {
+        clearTimeout(answerTimer);
+        answerTimer = null;
+      }
+      if (!peerConnected) armConnectTimer(conn);
     } catch (err) {
+      if (pc !== conn) return;
+      setError(`${t.errNegotiation} ${(err && err.message) || err}`);
+      stopLocal(true);
+      if (ready) setStatus("ready", t.statusReady);
+    }
+  }
+
+  async function restartIce(conn) {
+    if (!conn || pc !== conn || !stream || !wsIsOpen()) return;
+    if (iceRestartCount >= 1) return;
+    iceRestartCount += 1;
+    setStatus("reconnecting", t.statusReconnecting);
+    try {
+      const offer = await conn.createOffer({ iceRestart: true });
+      if (pc !== conn) return;
+      await conn.setLocalDescription(offer);
+      if (pc !== conn) return;
+      await waitForIceGathering(conn, ICE_TIMEOUT_MS);
+      if (pc !== conn) return;
+      const local = conn.localDescription;
+      if (!local || !local.sdp) return;
+      sendJson({
+        type: "offer",
+        sdp: local.sdp,
+        audio: stream.getAudioTracks().length > 0,
+        iceRestart: true
+      });
+      armAnswerTimer(conn);
+    } catch (err) {
+      if (pc !== conn) return;
       setError(`${t.errNegotiation} ${(err && err.message) || err}`);
       stopLocal(true);
       if (ready) setStatus("ready", t.statusReady);
@@ -420,6 +544,10 @@
   }
 
   function stopLocal(notifyServer) {
+    clearPeerTimers();
+    iceRestartCount = 0;
+    peerConnected = false;
+
     const conn = pc;
     pc = null;
     if (conn) {
@@ -453,27 +581,65 @@
 
     const conn = new RTCPeerConnection({ iceServers: [] });
     pc = conn;
+    peerConnected = false;
+    iceRestartCount = 0;
 
     for (const track of captured.getTracks()) conn.addTrack(track, captured);
+    await applyVideoBitrateCap(conn, MAX_VIDEO_BITRATE_BPS);
+    if (pc !== conn) return;
 
     conn.onconnectionstatechange = () => {
       if (pc !== conn) return;
       const state = conn.connectionState;
       if (state === "connected") {
+        peerConnected = true;
+        iceRestartCount = 0;
+        clearPeerTimers();
         clearError();
         setStatus("live", t.statusLive);
         sendJson({ type: "streaming" });
       } else if (state === "failed") {
-        setError(t.errConnectionFailed);
-        stopLocal(true);
-        if (ready) setStatus("ready", t.statusReady);
+        if (iceRestartCount < 1 && wsIsOpen()) {
+          if (disconnectTimer) clearTimeout(disconnectTimer);
+          disconnectTimer = setTimeout(() => {
+            disconnectTimer = null;
+            if (pc === conn && conn.connectionState !== "connected") {
+              setError(t.errConnectionFailed);
+              stopLocal(true);
+              if (ready) setStatus("ready", t.statusReady);
+            }
+          }, DISCONNECT_GRACE_MS);
+          restartIce(conn).catch(() => {});
+        } else {
+          setError(t.errConnectionFailed);
+          stopLocal(true);
+          if (ready) setStatus("ready", t.statusReady);
+        }
       } else if (state === "disconnected") {
         setStatus("reconnecting", t.statusReconnecting);
+        if (iceRestartTimer) clearTimeout(iceRestartTimer);
+        iceRestartTimer = setTimeout(() => {
+          iceRestartTimer = null;
+          if (pc === conn && conn.connectionState === "disconnected" && iceRestartCount < 1) {
+            restartIce(conn).catch(() => {});
+          }
+        }, ICE_RESTART_DELAY_MS);
+        if (disconnectTimer) clearTimeout(disconnectTimer);
+        disconnectTimer = setTimeout(() => {
+          disconnectTimer = null;
+          if (pc === conn && conn.connectionState !== "connected") {
+            setError(t.errConnectionFailed);
+            stopLocal(true);
+            if (ready) setStatus("ready", t.statusReady);
+          }
+        }, DISCONNECT_GRACE_MS);
       }
     };
 
     const offer = await conn.createOffer();
+    if (pc !== conn) return;
     await conn.setLocalDescription(offer);
+    if (pc !== conn) return;
     await waitForIceGathering(conn, ICE_TIMEOUT_MS);
     if (pc !== conn) return;
 
@@ -485,10 +651,11 @@
       sdp: local.sdp,
       audio: captured.getAudioTracks().length > 0
     });
+    armAnswerTimer(conn);
   }
 
   async function onShareClick() {
-    if (!ready || stream || pc || !wsIsOpen()) return;
+    if (!ready || stream || pc || picking || !wsIsOpen()) return;
     clearError();
 
     if (!window.isSecureContext) {
@@ -501,11 +668,32 @@
     }
 
     const wantAudio = serverAudio && Boolean(els.audioCheck && els.audioCheck.checked);
+    const videoConstraints = {
+      width: { ideal: MAX_VIDEO_WIDTH, max: MAX_VIDEO_WIDTH },
+      height: { ideal: MAX_VIDEO_HEIGHT, max: MAX_VIDEO_HEIGHT },
+      frameRate: { ideal: MAX_VIDEO_FPS, max: MAX_VIDEO_FPS }
+    };
+
+    picking = true;
+    updateButtons();
 
     let captured;
     try {
-      captured = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: wantAudio });
+      try {
+        captured = await navigator.mediaDevices.getDisplayMedia({
+          video: videoConstraints,
+          audio: wantAudio
+        });
+      } catch (err) {
+        const name = err && err.name ? err.name : "";
+        if (name === "OverconstrainedError" || name === "TypeError") {
+          captured = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: wantAudio });
+        } else {
+          throw err;
+        }
+      }
     } catch (err) {
+      picking = false;
       const name = err && err.name ? err.name : "";
       if (name === "NotAllowedError" || name === "AbortError") {
         setError(t.errCancelled);
@@ -515,6 +703,8 @@
       if (ready) setStatus("ready", t.statusReady);
       updateButtons();
       return;
+    } finally {
+      picking = false;
     }
 
     const stopCaptured = () => {
@@ -530,6 +720,7 @@
     if (!wsIsOpen()) {
       stopCaptured();
       setError(t.errWsClosed);
+      updateButtons();
       return;
     }
     if (captured.getVideoTracks().length === 0) {
@@ -545,7 +736,12 @@
     const videoTrack = captured.getVideoTracks()[0];
     if (videoTrack) {
       try {
-        await videoTrack.applyConstraints({ frameRate: { ideal: 30, max: 30 } });
+        if ("contentHint" in videoTrack) videoTrack.contentHint = "detail";
+      } catch {
+        /* optional: not supported on every browser */
+      }
+      try {
+        await videoTrack.applyConstraints(videoConstraints);
       } catch {
         /* optional: not supported on every browser */
       }

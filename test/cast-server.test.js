@@ -179,9 +179,14 @@ test("serves the sender page and /api/info over HTTPS", async () => {
     assert.match(page.headers["content-type"], /text\/html/);
     assert.match(page.body, /MagicMirror Cast/);
     assert.equal(page.headers["x-content-type-options"], "nosniff");
+    assert.equal(page.headers["x-frame-options"], "DENY");
+    assert.match(page.headers["content-security-policy"], /default-src 'none'/);
+    assert.match(page.headers["content-security-policy"], /frame-ancestors 'none'/);
 
     const info = await httpGet(server.port, "/api/info");
     assert.equal(info.status, 200);
+    assert.equal(info.headers["x-frame-options"], "DENY");
+    assert.match(info.headers["content-security-policy"], /script-src 'self'/);
     const json = JSON.parse(info.body);
     assert.equal(json.receiverName, "HomeMonitor");
     assert.equal(json.audioEnabled, false);
@@ -466,22 +471,57 @@ test("rejects oversized SDP offers with bad-offer without disconnecting", async 
   }
 });
 
-test("validates digits-only PIN option in CastServer constructor", async () => {
-  for (const invalid of ["abc", "12a", -1, 12.5]) {
+test("relays ice-restart signal and preserves iceRestart flag on offer", async () => {
+  const server = await startServer();
+  const client = connectWs(server.port);
+  try {
+    await client.opened;
+    await client.waitFor((m) => m.type === "ready");
+    let offerPromise = nextEvent(server, "offer");
+    client.ws.send(JSON.stringify({ type: "offer", sdp: OFFER_SDP, audio: false }));
+    const initial = await offerPromise;
+    assert.equal(initial.iceRestart, false);
+
+    server.relayFromFrontend({ type: "ice-restart" });
+    const restartMsg = await client.waitFor((m) => m.type === "ice-restart");
+    assert.equal(restartMsg.type, "ice-restart");
+
+    offerPromise = nextEvent(server, "offer");
+    client.ws.send(
+      JSON.stringify({ type: "offer", sdp: OFFER_SDP, audio: false, iceRestart: true })
+    );
+    const restarted = await offerPromise;
+    assert.equal(restarted.iceRestart, true);
+  } finally {
+    client.ws.close();
+    server.stop();
+  }
+});
+
+test("validates digits-only string PIN option in CastServer constructor", async () => {
+  for (const invalid of ["abc", "12a", "-1"]) {
     assert.throws(
       () => new CastServer({ cert, key, pin: invalid }),
       /digits \(0-9\) only/
     );
   }
+  for (const nonString of [4821, 0, -1, 12.5, true]) {
+    assert.throws(
+      () => new CastServer({ cert, key, pin: nonString }),
+      /must be a string/
+    );
+  }
   const leadingZero = await startServer({ pin: "0482" });
-  leadingZero.stop();
-  const numericInt = await startServer({ pin: 4821 });
-  numericInt.stop();
-  const zeroPin = await startServer({ pin: 0 });
   try {
-    assert.equal(zeroPin.getStatus().pinRequired, true);
+    assert.equal(leadingZero.getStatus().pinRequired, true);
   } finally {
-    zeroPin.stop();
+    leadingZero.stop();
+  }
+  const allZeros = await startServer({ pin: "0000" });
+  try {
+    assert.equal(allZeros.getStatus().pinRequired, true);
+  } finally {
+    allZeros.stop();
   }
 });
 

@@ -6,7 +6,9 @@ const {
   normalizeIp,
   ipv4ToInt,
   ipMatchesCidr,
-  isIpAllowed
+  isIpAllowed,
+  isVirtualInterfaceName,
+  getLocalIPv4Addresses
 } = require("../lib/network");
 
 test("normalizeIp handles IPv4-mapped IPv6, loopback and zone ids", () => {
@@ -55,4 +57,48 @@ test("isIpAllowed requires a non-empty list and any match", () => {
   assert.equal(isIpAllowed("192.168.1.107", null), false);
   assert.equal(isIpAllowed("192.168.1.107", ["10.0.0.0/8"]), false);
   assert.equal(isIpAllowed("192.168.1.107", ["10.0.0.0/8", "192.168.1.0/24"]), true);
+});
+
+test("isVirtualInterfaceName identifies container and hypervisor interfaces", () => {
+  for (const virtual of [
+    "docker0",
+    "br-1234abcd",
+    "veth9a8b7c",
+    "cni0",
+    "flannel.1",
+    "podman0",
+    "virbr0",
+    "vboxnet0",
+    "vmnet8",
+    "vEthernet (WSL)"
+  ]) {
+    assert.equal(isVirtualInterfaceName(virtual), true, `expected virtual: ${virtual}`);
+  }
+  for (const real of ["eth0", "wlan0", "en0", "Wi-Fi", "Ethernet", "tailscale0", "utun3"]) {
+    assert.equal(isVirtualInterfaceName(real), false, `expected non-virtual: ${real}`);
+  }
+});
+
+test("getLocalIPv4Addresses excludes virtual, internal, and link-local addresses", () => {
+  const mock = {
+    lo: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
+    docker0: [{ address: "172.17.0.1", family: "IPv4", internal: false }],
+    "br-deadbeef": [{ address: "172.18.0.1", family: "IPv4", internal: false }],
+    veth1234: [{ address: "172.19.0.2", family: "IPv4", internal: false }],
+    "vEthernet (WSL)": [{ address: "172.25.16.1", family: "IPv4", internal: false }],
+    wlan0: [
+      { address: "192.168.1.50", family: "IPv4", internal: false },
+      { address: "fe80::1", family: "IPv6", internal: false }
+    ],
+    eth0: [
+      { address: "169.254.10.20", family: "IPv4", internal: false },
+      { address: "192.168.1.51", family: 4, internal: false }
+    ],
+    tailscale0: [{ address: "100.64.0.5", family: "IPv4", internal: false }]
+  };
+  assert.deepEqual(getLocalIPv4Addresses(mock), [
+    "192.168.1.50",
+    "192.168.1.51",
+    "100.64.0.5"
+  ]);
 });
