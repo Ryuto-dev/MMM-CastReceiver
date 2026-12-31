@@ -1,30 +1,31 @@
 # MMM-CastReceiver
 
+**English** | [日本語](README.ja.md)
+
 [![CI](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml/badge.svg)](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
 
-[MagicMirror²](https://magicmirror.builders/) で、PC・Mac・iPhone の画面を **WebRTC** で受け取って全画面表示するためのモジュールです。
-映像の受信を始めると MagicMirror の各モジュールを隠して他の音声を止め、映像だけを全画面で表示します。送信側が終了すると自動で元の画面に戻ります。
+A [MagicMirror²](https://magicmirror.builders/) module that receives the screen of a PC, Mac or iPhone over **WebRTC** and shows it fullscreen. While a cast is being received, the module hides the other MagicMirror modules and silences other audio, so only the shared screen is shown. When the sender stops, the original screen comes back automatically.
 
-- **モジュール単体で完結**：HTTPS/WSS シグナリングサーバー、送信ページ、自己署名証明書の自動生成をすべて `modules/MMM-CastReceiver/` の中に持ちます。
-- **追加アプリ不要**：受信は MagicMirror（Electron/Chromium）内で完結。`ffmpeg` や `uxplay` などの外部プロセスは使いません。
-- **依存は `ws` と `selfsigned` の2つだけ**（どちらも純 JS、apt 追加なし）。
-- **MIT ライセンス**。
+- **Self-contained** — the HTTPS/WSS signaling server, the sender web page and automatic self-signed certificate generation all live inside `modules/MMM-CastReceiver/`.
+- **No extra apps** — receiving happens inside MagicMirror (Electron/Chromium). No external processes such as `ffmpeg` or `uxplay` are used.
+- **Only two direct dependencies**: `ws` and `selfsigned` (both pure JavaScript, no apt packages).
+- **MIT licensed**.
 
-## 対応環境
+## Supported environments
 
-| 送信元 | 対応 | 備考 |
+| Sender | Support | Notes |
 | --- | --- | --- |
-| Windows PC | ◎ | Chrome / Edge（`getDisplayMedia`） |
-| Mac | ◎ | Chrome / Edge / Safari（Safari 13 以降が `getDisplayMedia` 対応）。初回に「画面収録」の許可が必要 |
-| iPhone / iPad | ○ | **iOS / iPadOS 27 以降の Safari** の画面共有 API を使用（実機での動作確認を推奨） |
-| iPhone（iOS 26 以前） | ✕ | WebRTC では不可。AirPlay は外部の `uxplay` が必要なため本モジュールには含めていません |
+| Windows PC | ◎ | Chrome / Edge (`getDisplayMedia`) |
+| Mac | ◎ | Chrome / Edge / Safari (Safari 13+ supports `getDisplayMedia`). "Screen Recording" permission is required on first use |
+| iPhone / iPad | ○ | Uses the **Safari screen sharing API on iOS / iPadOS 27 or later** (testing on a real device is recommended) |
+| iPhone (iOS 26 and earlier) | ✕ | Not possible over WebRTC. AirPlay requires the external `uxplay`, which is not included in this module |
 
-- 送信ページは HTTPS で配信されます（`getDisplayMedia` は secure context 必須のため）。各端末で初回だけ自己署名証明書の警告を許可してください。
-- 受信側（MagicMirror）は Electron 内蔵の Chromium を使うため、追加のブラウザやコーデックは不要です。
+- The sender page is served over HTTPS (`getDisplayMedia` requires a secure context). On each device, accept the self-signed certificate warning once.
+- The receiver (MagicMirror) uses Electron's built-in Chromium, so no additional browser or codecs are needed.
 
-## インストール
+## Installation
 
 ```bash
 cd ~/MagicMirror/modules
@@ -33,12 +34,12 @@ cd MMM-CastReceiver
 npm install --omit=dev
 ```
 
-`config/config.js` の `modules: []` に追加します。
+Add the module to the `modules: []` array in `config/config.js`.
 
 ```js
 {
   module: "MMM-CastReceiver",
-  position: "top_left", // オーバーレイは body 直下に描画されるため位置は影響しません
+  position: "top_left", // The overlay is rendered directly under <body>, so the position has no effect
   config: {
     port: 8090,
     receiverName: "HomeMonitor"
@@ -46,134 +47,135 @@ npm install --omit=dev
 },
 ```
 
-MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起動し、ログに送信ページの URL が表示されます。
+Restart MagicMirror. `node_helper` starts the HTTPS server and prints the sender page URLs in the log.
 
 ```
 [MMM-CastReceiver] Sender page ready: https://192.168.1.107:8090/  https://localhost:8090/
 ```
 
-## 使い方
+## Usage
 
-1. 送信したい端末（PC / Mac / iPhone）のブラウザで `https://<MagicMirrorのIP>:8090/` を開く
-2. 初回のみ、自己署名証明書の警告を「詳細設定 → このサイトへ進む」等で許可する
-3. （`pin` を設定した場合）PIN を入力する
-4. 「**画面を共有**」を押し、共有する画面・ウィンドウ・タブを選ぶ
-5. 終了するときは「**共有を停止**」を押す（ブラウザの「共有を停止」バーや、タブを閉じる・スリープでも終了します）
+1. On the device you want to share (PC / Mac / iPhone), open `https://<MagicMirror IP>:8090/` in a browser
+2. The first time only, accept the self-signed certificate warning ("Advanced → Proceed to …" or similar)
+3. (If `pin` is set) Enter the PIN
+4. Press "**Share screen**" and pick the screen, window or tab to share
+5. To finish, press "**Stop sharing**" (or use the browser's own "Stop sharing" bar, or close the tab / put the device to sleep)
 
-共有中は MagicMirror 側で次が行われます。
+While casting, MagicMirror does the following:
 
-- 映像を画面全体に表示（アスペクト比を保って `object-fit: contain`、背景は黒、カーソル非表示）
-- MagicMirror の全リージョン（`.region`）を非表示
-- ページ内の他の `<audio>` / `<video>` を一時停止・ミュートし、`speechSynthesis` をキャンセル（`muteOthers: true` のとき）
-- 共有中に追加されたメディア要素も MutationObserver で監視してミュート
-- 終了時に元の状態へ復帰（再生中だったメディアは再開を試みます）
+- Shows the video fullscreen (keeps aspect ratio with `object-fit: contain`, black background, cursor hidden)
+- Hides all MagicMirror regions (`.region`)
+- Pauses and mutes other `<audio>` / `<video>` elements in the page and cancels `speechSynthesis` (when `muteOthers: true`)
+- Watches for media elements added during the cast with a MutationObserver and mutes them too
+- Restores everything when the cast ends (media that was playing is resumed)
 
-### モジュール間連携（任意）
+### Inter-module notifications (optional)
 
-共有の開始・終了時に MagicMirror の通知を送ります。他のモジュールはこれを受けて動作を切り替えられます。
+The module sends MagicMirror notifications when a cast starts and stops, so other modules can react.
 
-- 開始時: `SCREENCAST_STARTED`
-- 終了時: `SCREENCAST_STOPPED`
+- Start: `SCREENCAST_STARTED`
+- Stop: `SCREENCAST_STOPPED`
 
-## 設定項目
+## Configuration
 
-| キー | 既定値 | 説明 |
+| Key | Default | Description |
 | --- | --- | --- |
-| `port` | `8090` | HTTPS / WSS サーバーのポート |
-| `bind` | `"0.0.0.0"` | 待ち受けるアドレス。特定の NIC だけにしたい場合は `"192.168.1.107"` など |
-| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | 接続を許可する IPv4 CIDR の配列。**空にすると全拒否**。HTTP（送信ページ）と WebSocket の両方に適用 |
-| `pin` | `""` | 送信ページで要求する数字のみの PIN（`0-9`）。空なら不要。試行回数制限はありません |
-| `audio` | `false` | `true` で送信側の音声も再生。送信ページで「音声も送る」をチェックした場合のみ音声が届く |
-| `muteOthers` | `true` | 共有中にページ内の他のメディアを停止・ミュートする |
-| `receiverName` | `"MagicMirror"` | 送信ページに表示する受信機名 |
-| `runtimeDir` | `"runtime"` | 自動生成した証明書の保存先（モジュール相対） |
-| `tlsCert` / `tlsKey` | `""` | 独自証明書を使う場合のパス（両方指定）。未指定なら自己署名を自動生成 |
+| `port` | `8090` | Port of the HTTPS / WSS server |
+| `bind` | `"0.0.0.0"` | Address to listen on. To restrict to one NIC, set e.g. `"192.168.1.107"` |
+| `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | Array of IPv4 CIDRs allowed to connect. **An empty array denies everything.** Applied to both HTTP (sender page) and WebSocket |
+| `pin` | `""` | Digits-only PIN (`0-9`) requested on the sender page. Empty = not required. There is no attempt limit |
+| `audio` | `false` | `true` plays audio from the sender. Audio is only sent if "Share audio too" is checked on the sender page |
+| `muteOthers` | `true` | Pause and mute other media in the page while casting |
+| `receiverName` | `"MagicMirror"` | Receiver name shown on the sender page |
+| `runtimeDir` | `"runtime"` | Where the generated certificate is stored (relative to the module) |
+| `tlsCert` / `tlsKey` | `""` | Paths to your own certificate and key (set both). If not set, a self-signed certificate is generated automatically |
 
->`muteOthers` は **MagicMirror のページ内**の音声が対象です。OS 全体の音声出力をミュートするわけではありません。別プロセスで音を出している場合（例：MPD を直接鳴らしている等）は、`SCREENCAST_STARTED` / `SCREENCAST_STOPPED` を利用して各モジュール側で止めてください。
+> `muteOthers` only covers audio **inside the MagicMirror page**. It does not mute the OS audio output. For processes outside the page (for example MPD playing directly), use `SCREENCAST_STARTED` / `SCREENCAST_STOPPED` in those modules to stop them.
 
-## 証明書について
+## About the certificate
 
-- 初回起動時に `runtime/cert.pem` と `runtime/key.pem`（秘密鍵は 0600）を自動生成します。有効期限は 10 年で、`localhost`、ホスト名、`<ホスト名>.local`、およびその時点の LAN IPv4 アドレスを SAN に含めます。
-- 端末側で毎回の警告を避けたい場合は、`mkcert` などで作った証明書を `tlsCert` / `tlsKey` に指定するか、端末の信頼済みルートに `runtime/cert.pem` を追加してください。
-- IP アドレスが変わると SAN と一致しなくなるため、警告を消したい場合は証明書を作り直すか `tlsCert` / `tlsKey` を指定してください。
-- `runtime/` は `.gitignore` 済みです。証明書をリポジトリにコミットしないでください。
+- On first start, `runtime/cert.pem` and `runtime/key.pem` (private key mode 0600) are generated automatically. They are valid for 10 years and include `localhost`, the hostname, `<hostname>.local` and the LAN IPv4 addresses at the time of generation in their SANs.
+- To avoid the warning on each device, supply a certificate made with `mkcert` etc. via `tlsCert` / `tlsKey`, or add `runtime/cert.pem` to the device's trusted root store.
+- If the IP address changes, the certificate SANs no longer match; regenerate the certificate or set `tlsCert` / `tlsKey` if you want to keep the warning away.
+- `runtime/` is in `.gitignore`. Never commit certificates to the repository.
 
-## セキュリティ
+## Security
 
-- 待ち受けは既定で全インターフェースですが、`allowedSubnets` による送信元 IPv4 制限を HTTP・WebSocket の両方で行います。既定ではプライベート IP とループバックのみ許可します。
-- シグナリングは WSS（TLS）、映像・音声は WebRTC の DTLS-SRTP で暗号化されます。STUN/TURN は使わず、LAN 内のホスト候補のみで P2P 接続します。
-- PIN は数字のみ（`0-9`）で、平文比較ではなくハッシュ比較（`timingSafeEqual`）を行います。試行回数制限はありません。
-- 同時に共有できる端末は 1 台です。共有中の別端末からの接続は `busy` として拒否し、空くと自動で接続できます。
-- インターネットにポートを公開しないでください。Tailscale 経由で使う場合は `allowedSubnets` に `100.64.0.0/10` を追加してください。
+- The listener defaults to all interfaces, but `allowedSubnets` restricts the source IPv4 addresses for both HTTP and WebSocket. By default only private IPs and loopback are allowed.
+- Signaling uses WSS (TLS), and video/audio are encrypted with WebRTC DTLS-SRTP. No STUN/TURN is used; P2P connections use LAN host candidates only.
+- The PIN is digits only (`0-9`) and compared via hash comparison (`timingSafeEqual`) rather than plain comparison. There is no attempt limit.
+- Only one sender can cast at a time. Connections from another device while casting are rejected with `busy`, and the next device can connect automatically once the cast is free.
+- Do not expose the port to the internet. When using Tailscale, add `100.64.0.0/10` to `allowedSubnets`.
 
-## 仕組み
+## How it works
 
 ```
-送信ブラウザ (https://<pi>:8090/)
-  │  WSS /ws（hello, auth, offer, stop）
+Sender browser (https://<pi>:8090/)
+  │  WSS /ws (hello, auth, offer, stop)
   ▼
-node_helper.js ── lib/cast-server.js（HTTPS + WebSocket、静的ファイル配信）
-  │  socketNotification（CAST_SIGNAL: offer / answer / stop）
+node_helper.js ── lib/cast-server.js (HTTPS + WebSocket, static file serving)
+  │  socketNotification (CAST_SIGNAL: offer / answer / stop)
   ▼
-MMM-CastReceiver.js（MagicMirror フロントエンド）
-  │  RTCPeerConnection で answer を作成、<video> に srcObject を設定
+MMM-CastReceiver.js (MagicMirror frontend)
+  │  Creates the answer with RTCPeerConnection, sets <video> srcObject
   ▼
-全画面オーバーレイ <div id="mmm-cast-overlay"> + <video id="mmm-cast-video">
+Fullscreen overlay <div id="mmm-cast-overlay"> + <video id="mmm-cast-video">
 ```
 
-### ファイル構成
+### File layout
 
 ```
 MMM-CastReceiver/
-├─ MMM-CastReceiver.js     フロントエンド（オーバーレイ、WebRTC 受信、ミュート制御）
-├─ MMM-CastReceiver.css    全画面表示用スタイル
-├─ node_helper.js          HTTPS サーバー起動、証明書生成、シグナリング中継
+├─ MMM-CastReceiver.js     Frontend (overlay, WebRTC receiver, mute control)
+├─ MMM-CastReceiver.css    Fullscreen overlay styles
+├─ node_helper.js          Starts the HTTPS server, certificate generation, signaling relay
 ├─ lib/
-│  ├─ cast-server.js       HTTPS + WebSocket シグナリングサーバー
-│  ├─ certs.js             自己署名証明書の生成・読み込み
-│  └─ network.js           IPv4 / CIDR 判定
+│  ├─ cast-server.js       HTTPS + WebSocket signaling server
+│  ├─ certs.js             Self-signed certificate generation / loading
+│  └─ network.js           IPv4 / CIDR checks
 ├─ public/
-│  ├─ index.html           送信ページ
-│  ├─ sender.js            getDisplayMedia → WebRTC 送信
+│  ├─ index.html           Sender page
+│  ├─ sender.js            getDisplayMedia → WebRTC sender
 │  └─ sender.css
-├─ test/                   node:test による単体テスト
+├─ test/                   Unit tests with node:test
 ├─ example/config.snippet.js
-├─ runtime/                実行時生成（証明書など、gitignore）
+├─ runtime/                Created at runtime (certificates etc., gitignored)
 ├─ package.json
 ├─ LICENSE
-└─ README.md
+├─ README.md               This file (English)
+└─ README.ja.md            Japanese README
 ```
 
-### 状態遷移（サーバー側）
+### State transitions (server side)
 
-`idle` → `pin`（PIN あり）→ `waiting` → `negotiating`（offer 受信）→ `streaming` → `waiting`
+`idle` → `pin` (when a PIN is set) → `waiting` → `negotiating` (offer received) → `streaming` → `waiting`
 
-- 送信タブが閉じられた・ネットワークが切れた → `sender-disconnected` で受信側を終了
-- 受信側（MagicMirror）が再読み込みされた → 交渉中なら offer を再送、共有中なら送信側に停止を依頼
-- 同じ受信機に2台目が接続 → 共有中なら `busy`、待機中なら古い待機接続を置き換え
+- Sender tab closed or network lost → the receiver stops with `sender-disconnected`
+- Receiver (MagicMirror) reloaded → the offer is re-sent while negotiating; while streaming, the sender is asked to stop
+- A second device connects to the same receiver → `busy` while casting; while waiting, the old waiting connection is replaced
 
-## トラブルシューティング
+## Troubleshooting
 
-| 症状 | 確認すること |
+| Symptom | What to check |
 | --- | --- |
-| 送信ページが開けない | `https://` でアクセスしているか。MagicMirror のログに `Sender page ready` が出ているか。ポート 8090 が他プロセスに使われていないか。端末が `allowedSubnets` に入っているか |
-| 「画面を共有」ボタンが押せない | 自己署名警告を許可した後の HTTPS ページか。ブラウザが `getDisplayMedia` に対応しているか |
-| iPhone でボタンが押せない | iOS 27 以降の Safari で開いているか。ホーム画面のアプリではなく Safari か |
-| 共有したが MagicMirror が真っ黒のまま | 端末と Pi が同じ LAN にいるか（AP アイソレーション、ゲスト Wi-Fi、VLAN 分離に注意）。Mac のファイアウォールや Chrome の mDNS 解決を確認。MagicMirror のログに `WebRTC negotiation error` が出ていないか |
-| 映像が出ないが音は出る／その逆 | `audio` 設定と送信ページの「音声も送る」チェックの両方が必要 |
-| 音が鳴らない | Electron の自動再生制限でミュートにフォールバックした可能性があります。MagicMirror のログで `video.play() failed` を確認してください |
-| Mac で画面収録の許可を求められる | システム設定 → プライバシーとセキュリティ → 画面収録 で使用中のブラウザを有効にする |
-| 証明書警告を毎回出したくない | `mkcert` などで作った証明書を `tlsCert` / `tlsKey` に指定し、端末の信頼済みストアに CA を追加 |
+| The sender page does not open | Are you using `https://`? Does the MagicMirror log show `Sender page ready`? Is port 8090 used by another process? Is the device inside `allowedSubnets`? |
+| The "Share screen" button cannot be pressed | Is the HTTPS page open after accepting the self-signed warning? Does the browser support `getDisplayMedia`? |
+| The button cannot be pressed on iPhone | Is it open in Safari on iOS 27 or later? Not in a home-screen app, but in Safari? |
+| Casting works but MagicMirror stays black | Are the device and the Pi on the same LAN? (Watch out for AP isolation, guest Wi-Fi, VLAN separation.) Check the Mac firewall and Chrome mDNS resolution. Does the MagicMirror log show `WebRTC negotiation error`? |
+| Video appears but no audio / the other way round | Both the `audio` setting and the "Share audio too" checkbox on the sender page are required |
+| No audio | Electron's autoplay policy may have fallen back to muted. Look for `video.play() failed` in the MagicMirror log |
+| Mac asks for Screen Recording permission | Enable the browser in use under System Settings → Privacy & Security → Screen Recording |
+| Do not want the certificate warning every time | Supply a certificate made with `mkcert` etc. via `tlsCert` / `tlsKey` and add the CA to the device's trusted store |
 
-## 制限事項・今後
+## Limitations and roadmap
 
-- AirPlay（iPhone 標準の画面ミラーリング）は非対応です。iOS 26 以前の iPhone や、AirPlay をどうしても使いたい場合は別プロセスの `uxplay` が必要になります。本モジュールはコア機能に影響を与えずに後からオプション連携を追加できる構成にしていますが、v0.1 では含みません。
-- `audio: true` の音声キャプチャはブラウザ・OS によって対応状況が異なります（Chrome/Edge はタブ音声やシステム音声の共有に対応、Safari は制限あり）。
-- 受信は1台の送信元のみ。複数同時共有はできません。
-- MagicMirror のフロントエンドを同時に複数ブラウザで開いている場合、各クライアントが `offer` を受信して応答が競合する可能性があります（通常は MagicMirror 本体画面 1 台での利用を想定しています）。
-- 解像度・フレームレートは送信側ブラウザの画面共有に依存します（送信ページでフレームレート上限 30fps を要求）。
+- AirPlay (the standard iPhone screen mirroring) is not supported. For iPhones on iOS 26 or earlier, or if you want AirPlay, the separate `uxplay` process is required. The module is structured so optional integration can be added later without affecting the core, but v0.1 does not include it.
+- `audio: true` capture support differs by browser / OS (Chrome/Edge support tab audio and system audio sharing; Safari has limits).
+- Only one sender at a time. Multiple simultaneous shares are not possible.
+- If the MagicMirror frontend is open in several browsers at once, each client receives the `offer` and answers may conflict (normally a single MagicMirror display is assumed).
+- Resolution and frame rate depend on the sender browser's screen sharing (the sender page requests a 30 fps cap).
 
-## 開発
+## Development
 
 ```bash
 npm install
@@ -181,14 +183,14 @@ npm run check
 npm test
 ```
 
-`npm run check` で全 JS ファイルの構文チェック、`npm test`（`node --test`）でネットワーク判定・証明書生成・シグナリングサーバーのテストを実行します。
+`npm run check` syntax-checks all JS files, and `npm test` (`node --test`) runs the network, certificate and signaling server tests.
 
-## コントリビューション・セキュリティ・変更履歴
+## Contributing, security and changelog
 
-- コントリビューションガイド: [CONTRIBUTING.md](CONTRIBUTING.md)
-- セキュリティポリシー: [SECURITY.md](SECURITY.md)
-- 変更履歴: [CHANGELOG.md](CHANGELOG.md)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Security policy: [SECURITY.md](SECURITY.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 
-## ライセンス
+## License
 
 [MIT](LICENSE) © 2026 Ryuto-dev
