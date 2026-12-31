@@ -12,7 +12,9 @@ MMM-CastReceiver は **信頼できる LAN 内での利用のみ** を想定し�
 
 - HTTPS / WSS および WebRTC（DTLS-SRTP）で通信を暗号化します。
 - `allowedSubnets` による IPv4 CIDR 制限を HTTP と WebSocket の両方に適用します（空配列は全拒否）。
-- PIN（任意・数字のみ）は SHA-256 ハッシュ同士を `crypto.timingSafeEqual` で比較しますが、利便性優先のため試行回数制限はありません。
+- HTTP リクエストと WebSocket ハンドシェイクの `Host` ヘッダーを検証し、サーバー自身のアドレス（`localhost` / `127.0.0.1` / `[::1]` / LAN IPv4 アドレス / ホスト名・`.local` / `allowedHosts`）＋サーバーのポート以外は `403` で拒否します（DNS リバインディング対策）。
+- WebSocket ハンドシェイクは `Origin` ヘッダーがある場合、`https://<Host>` と完全一致するもののみ許可します（クロスサイト WebSocket ハイジャック対策）。`Origin` なしの非ブラウザクライアントは許可します。
+- PIN（任意・数字のみ）は SHA-256 ハッシュ同士を `crypto.timingSafeEqual` で比較します。失敗はクライアント IP ごとに数え、5 回連続で失敗すると 30 秒ロックし、以降は失敗ごとに 2 倍（最大 5 分）に延びます。ロック中は正しい PIN でも拒否し、成功でカウンタをリセットします（ロック状態はメモリ上のみで、再起動で消えます）。
 - **インターネットへのポート公開はしないでください。** 外部から利用する場合は Tailscale 等の VPN 経由で利用し、`allowedSubnets` に必要な範囲のみを追加してください。
 
 ## 脆弱性の報告

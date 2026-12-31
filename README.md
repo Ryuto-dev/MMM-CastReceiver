@@ -83,7 +83,8 @@ The module sends MagicMirror notifications when a cast starts and stops, so othe
 | `port` | `8090` | Port of the HTTPS / WSS server |
 | `bind` | `"0.0.0.0"` | Address to listen on. To restrict to one NIC, set e.g. `"192.168.1.107"` |
 | `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | Array of IPv4 CIDRs allowed to connect. **An empty array denies everything.** Applied to both HTTP (sender page) and WebSocket |
-| `pin` | `""` | Digits-only PIN (`0-9`) requested on the sender page. Empty = not required. There is no attempt limit |
+| `allowedHosts` | `[]` | Extra host names accepted in the `Host` header, as `host` (matches this server's port) or `host:port` (matches that exact port, e.g. behind a reverse proxy). The server's own names are always accepted: `localhost`, `127.0.0.1`, `[::1]`, its LAN IPv4 addresses, the bound address and the machine hostname / `<hostname>.local` |
+| `pin` | `""` | Digits-only PIN (`0-9`) requested on the sender page. Empty = not required. After 5 consecutive failed attempts from one IP, PIN entry is locked for 30 s, doubling on further failures (up to 5 min); a correct PIN resets the counter |
 | `audio` | `false` | `true` plays audio from the sender. Audio is only sent if "Share audio too" is checked on the sender page |
 | `muteOthers` | `true` | Pause and mute other media in the page while casting |
 | `receiverName` | `"MagicMirror"` | Receiver name shown on the sender page |
@@ -102,8 +103,11 @@ The module sends MagicMirror notifications when a cast starts and stops, so othe
 ## Security
 
 - The listener defaults to all interfaces, but `allowedSubnets` restricts the source IPv4 addresses for both HTTP and WebSocket. By default only private IPs and loopback are allowed.
+- Every HTTP request and WebSocket handshake must carry a `Host` header that is one of the server's own names (`localhost`, `127.0.0.1`, `[::1]`, its LAN IPv4 addresses, hostname / `.local`, or an entry in `allowedHosts`) with the server's port. Anything else is rejected with `403` (DNS rebinding protection).
+- WebSocket handshakes that send an `Origin` header are accepted only when it is exactly `https://<host>` of the validated `Host` (cross-site WebSocket hijacking protection). Handshakes without an `Origin` header — non-browser clients such as CLI tools — are accepted.
 - Signaling uses WSS (TLS), and video/audio are encrypted with WebRTC DTLS-SRTP. No STUN/TURN is used; P2P connections use LAN host candidates only.
-- The PIN is digits only (`0-9`) and compared via hash comparison (`timingSafeEqual`) rather than plain comparison. There is no attempt limit.
+- The PIN is digits only (`0-9`) and compared via hash comparison (`timingSafeEqual`) rather than plain comparison. Failed PIN attempts are counted per client IP: 5 consecutive failures lock PIN entry for 30 s, and each further failure doubles the lockout (30 s → 60 s → … up to 5 min). While locked, even the correct PIN is refused and the remaining time is returned. A successful PIN resets the counter. Lockout state is kept in memory only and is cleared when the server restarts.
+- The PIN is optional, but if you enable it, use at least 6 digits: the lockout slows guessing down, it does not make a short PIN strong.
 - Only one sender can cast at a time. Connections from another device while casting are rejected with `busy`, and the next device can connect automatically once the cast is free.
 - Do not expose the port to the internet. When using Tailscale, add `100.64.0.0/10` to `allowedSubnets`.
 
