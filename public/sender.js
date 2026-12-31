@@ -35,6 +35,8 @@
       errCancelled: "画面共有がキャンセルされました。",
       errShare: "画面共有を開始できませんでした:",
       pinWrong: "PINが違います。",
+      pinWrongLeft: "PINが違います（残り {n} 回）。",
+      pinLocked: "PINの連続失敗が多すぎます。{s} 秒後にお試しください。",
       pinDigitsOnly: "PINは数字のみで入力してください。",
       errBusy: "別の端末がすでに画面を共有しています。終了すると自動で接続します。",
       errReplaced: "別の接続に切り替わりました。",
@@ -75,6 +77,8 @@
       errCancelled: "Screen sharing was cancelled.",
       errShare: "Could not start screen sharing:",
       pinWrong: "Incorrect PIN.",
+      pinWrongLeft: "Incorrect PIN ({n} attempts left).",
+      pinLocked: "Too many incorrect PIN attempts. Try again in {s} s.",
       pinDigitsOnly: "Enter digits (0-9) only.",
       errBusy: "Another device is already casting. This page will connect automatically when it finishes.",
       errReplaced: "Replaced by another connection.",
@@ -280,7 +284,17 @@
       }
 
       case "auth-failed": {
-        setError(t.pinWrong);
+        if (msg.locked) {
+          const seconds =
+            typeof msg.retryAfterSeconds === "number"
+              ? msg.retryAfterSeconds
+              : Math.ceil((Number(msg.retryAfterMs) || 0) / 1000);
+          setError(t.pinLocked.replace("{s}", String(seconds)));
+        } else if (typeof msg.attemptsLeft === "number" && msg.attemptsLeft > 0) {
+          setError(t.pinWrongLeft.replace("{n}", String(msg.attemptsLeft)));
+        } else {
+          setError(t.pinWrong);
+        }
         els.pinInput.focus();
         els.pinInput.select();
         break;

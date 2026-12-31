@@ -91,6 +91,7 @@ module.exports = NodeHelper.create({
         port,
         host: config.bind || "0.0.0.0",
         allowedSubnets: Array.isArray(config.allowedSubnets) ? config.allowedSubnets : [],
+        allowedHosts: Array.isArray(config.allowedHosts) ? config.allowedHosts : [],
         pin,
         audio: Boolean(config.audio),
         receiverName: config.receiverName || "MagicMirror",
