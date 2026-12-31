@@ -111,6 +111,9 @@ module.exports = NodeHelper.create({
     server.on("offer", (payload) => {
       this.sendSocketNotification("CAST_SIGNAL", payload);
     });
+    server.on("rotate", (payload) => {
+      this.sendSocketNotification("CAST_SIGNAL", payload);
+    });
     server.on("stop", (payload) => {
       this.sendSocketNotification("CAST_SIGNAL", { type: "stop", ...payload });
     });

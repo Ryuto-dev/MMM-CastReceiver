@@ -91,6 +91,7 @@ The module sends MagicMirror notifications when a cast starts and stops, so othe
 | `allowedHosts` | `[]` | Extra host names accepted in the `Host` header, as `host` (matches this server's port) or `host:port` (matches that exact port, e.g. behind a reverse proxy). The server's own names are always accepted: `localhost`, `127.0.0.1`, `[::1]`, its non-virtual LAN IPv4 addresses, the bound address and the machine hostname / `<hostname>.local` |
 | `pin` | `""` | Digits-only **string** PIN (`"0-9"`, e.g. `"0482"` — numeric literals are rejected so leading zeros are preserved). Empty = not required. After 5 consecutive failed attempts from one IP, PIN entry is locked for 30 s, doubling on further failures (up to 5 min); a correct PIN resets the counter |
 | `audio` | `false` | `true` plays audio from the sender. Audio is only sent if "Share audio too" is checked on the sender page |
+| `rotation` | `0` | Optional base video rotation in degrees (`0`, `90`, `180`, or `270`). Adds to any manual rotation sent from the sender page |
 | `muteOthers` | `true` | Pause and mute other media in the page while casting |
 | `receiverName` | `"MagicMirror"` | Receiver name shown on the sender page |
 | `runtimeDir` | `"runtime"` | Where the generated certificate is stored (relative to the module) |
@@ -175,6 +176,7 @@ MMM-CastReceiver/
 | Casting works but MagicMirror stays black | Are the device and the Pi on the same LAN? (Watch out for AP isolation, guest Wi-Fi, VLAN separation.) Check the Mac firewall and Chrome mDNS resolution. Does the MagicMirror log show `WebRTC negotiation error`? |
 | Video appears but no audio / the other way round | Both the `audio` setting and the "Share audio too" checkbox on the sender page are required |
 | No audio | Electron's autoplay policy may have fallen back to muted. Look for `video.play() failed` in the MagicMirror log |
+| Video is sideways after rotating a phone | The receiver strips `urn:3gpp:video-orientation` so senders rotate frames upright before encoding, and keeps capture constraints orientation-neutral. If your phone OS/browser still sends a sideways buffer, tap "**Rotate 90°**" on the sender page while casting (or set `rotation: 90` / `270` in `config`) |
 | Mac asks for Screen Recording permission | Enable the browser in use under System Settings → Privacy & Security → Screen Recording |
 | Do not want the certificate warning every time | Supply a certificate made with `mkcert` etc. via `tlsCert` / `tlsKey` and add the CA to the device's trusted store |
 

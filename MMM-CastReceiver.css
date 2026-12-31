@@ -38,6 +38,22 @@ body.mmm-cast-active .region {
   display: block;
 }
 
+.mmm-cast-video.rot-90 {
+  width: 100vh !important;
+  height: 100vw !important;
+  transform: rotate(90deg) !important;
+}
+
+.mmm-cast-video.rot-180 {
+  transform: rotate(180deg) !important;
+}
+
+.mmm-cast-video.rot-270 {
+  width: 100vh !important;
+  height: 100vw !important;
+  transform: rotate(270deg) !important;
+}
+
 .mmm-cast-spinner {
   position: absolute;
   inset: 0;

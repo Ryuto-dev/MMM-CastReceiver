@@ -116,6 +116,7 @@ function createHarness(options = {}) {
   };
 
   const peers = [];
+  const remoteDescriptions = [];
   class FakeMediaStream {
     constructor(tracks = []) {
       this.tracks = [...tracks];
@@ -142,6 +143,7 @@ function createHarness(options = {}) {
       if (options.onPeerCreated) options.onPeerCreated(this);
     }
     async setRemoteDescription(desc) {
+      remoteDescriptions.push(desc);
       if (options.setRemoteDescription) {
         return options.setRemoteDescription(this, desc);
       }
@@ -239,6 +241,7 @@ function createHarness(options = {}) {
     getOrigSpeakCalls: () => origSpeakCalls,
     otherModules,
     peers,
+    remoteDescriptions,
     observers,
     socketNotifications,
     notifications
@@ -396,4 +399,43 @@ test("receiver handles streamless ontrack, respects msg.audio, and triggers ICE 
         n.payload.reason === "connection-failed"
     )
   );
+});
+
+test("receiver strips urn:3gpp:video-orientation from offer SDP and applies rotation classes", async () => {
+  const h = createHarness({ config: { rotation: 90 } });
+  assert.equal(h.instance._video.classList.contains("rot-90"), true);
+
+  const offerWithCvo = [
+    "v=0",
+    "o=- 1 1 IN IP4 127.0.0.1",
+    "s=-",
+    "m=video 9 UDP/TLS/RTP/SAVPF 96",
+    "a=extmap:4 urn:3gpp:video-orientation",
+    "a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+    "a=extmap:6/sendonly urn:3gpp:video-orientation"
+  ].join("\r\n");
+
+  h.instance.socketNotificationReceived("CAST_SIGNAL", {
+    type: "offer",
+    sdp: offerWithCvo,
+    audio: false
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(h.remoteDescriptions.length, 1);
+  assert.doesNotMatch(h.remoteDescriptions[0].sdp, /urn:3gpp:video-orientation/);
+  assert.match(h.remoteDescriptions[0].sdp, /transport-wide-cc-extensions-01/);
+
+  // Sender rotates 90° -> combined with config.rotation 90° => 180°.
+  h.instance.socketNotificationReceived("CAST_SIGNAL", { type: "rotate", angle: 90 });
+  assert.equal(h.instance._video.classList.contains("rot-180"), true);
+  assert.equal(h.instance._video.classList.contains("rot-90"), false);
+
+  h.instance.socketNotificationReceived("CAST_SIGNAL", { type: "rotate", angle: 180 });
+  assert.equal(h.instance._video.classList.contains("rot-270"), true);
+
+  // Stop resets sender rotation while preserving base config.rotation (90°).
+  h.instance.socketNotificationReceived("CAST_SIGNAL", { type: "stop", reason: "sender-stopped" });
+  assert.equal(h.instance._video.classList.contains("rot-90"), true);
+  assert.equal(h.instance._video.classList.contains("rot-270"), false);
 });

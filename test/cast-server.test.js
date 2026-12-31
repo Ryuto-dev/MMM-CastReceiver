@@ -498,6 +498,52 @@ test("relays ice-restart signal and preserves iceRestart flag on offer", async (
   }
 });
 
+test("relays valid rotate messages while active and ignores invalid angles or idle state", async () => {
+  const server = await startServer();
+  const client = connectWs(server.port);
+  const rotations = [];
+  server.on("rotate", (payload) => rotations.push(payload));
+  try {
+    await client.opened;
+    await client.waitFor((m) => m.type === "ready");
+
+    // Ignored when idle/waiting.
+    client.ws.send(JSON.stringify({ type: "rotate", angle: 90 }));
+    await sleep(40);
+    assert.equal(rotations.length, 0);
+
+    const offerPromise = nextEvent(server, "offer");
+    client.ws.send(JSON.stringify({ type: "offer", sdp: OFFER_SDP, audio: false }));
+    await offerPromise;
+
+    // Invalid angles ignored.
+    client.ws.send(JSON.stringify({ type: "rotate", angle: 45 }));
+    client.ws.send(JSON.stringify({ type: "rotate", angle: "90" }));
+    await sleep(40);
+    assert.equal(rotations.length, 0);
+
+    const rotPromise = nextEvent(server, "rotate");
+    client.ws.send(JSON.stringify({ type: "rotate", angle: 90 }));
+    assert.deepEqual(await rotPromise, { type: "rotate", angle: 90 });
+
+    // Re-registering frontend while negotiating replays offer + pending rotation.
+    const replayOffer = nextEvent(server, "offer");
+    const replayRotate = nextEvent(server, "rotate");
+    server.registerFrontend();
+    await replayOffer;
+    assert.deepEqual(await replayRotate, { type: "rotate", angle: 90 });
+
+    // A new non-ICE-restart offer clears pendingRotation.
+    const nextOffer = nextEvent(server, "offer");
+    client.ws.send(JSON.stringify({ type: "offer", sdp: OFFER_SDP, audio: false }));
+    await nextOffer;
+    assert.equal(server.pendingRotation, 0);
+  } finally {
+    client.ws.close();
+    server.stop();
+  }
+});
+
 test("validates digits-only string PIN option in CastServer constructor", async () => {
   for (const invalid of ["abc", "12a", "-1"]) {
     assert.throws(

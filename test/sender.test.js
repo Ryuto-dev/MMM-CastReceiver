@@ -81,6 +81,7 @@ function createSenderHarness(options = {}) {
     audioLabel: makeEl("audioLabel"),
     shareBtn: makeEl("shareBtn"),
     shareLabel: makeEl("shareLabel"),
+    rotateBtn: makeEl("rotateBtn"),
     stopBtn: makeEl("stopBtn"),
     hint: makeEl("hint"),
     error: makeEl("error"),
@@ -266,9 +267,11 @@ test("sender locks Share button while getDisplayMedia picker is open and caps re
   h.els.shareBtn.trigger("click");
   assert.equal(h.getDisplayMediaCalls.length, 1);
 
-  // Verify resolution + fps constraints requested.
+  // Verify orientation-neutral max dimensions and fps constraints requested.
   assert.equal(h.getDisplayMediaCalls[0].video.width.max, 1920);
-  assert.equal(h.getDisplayMediaCalls[0].video.height.max, 1080);
+  assert.equal(h.getDisplayMediaCalls[0].video.width.ideal, undefined);
+  assert.equal(h.getDisplayMediaCalls[0].video.height.max, 1920);
+  assert.equal(h.getDisplayMediaCalls[0].video.height.ideal, undefined);
   assert.equal(h.getDisplayMediaCalls[0].video.frameRate.max, 30);
 
   const videoTrack = {
@@ -299,9 +302,18 @@ test("sender locks Share button while getDisplayMedia picker is open and caps re
   assert.equal(audioTrack.onended, null);
   assert.equal(typeof videoTrack.onended, "function");
 
+  // Rotate button cycles 90 -> 180 -> 270 -> 0 while sharing.
+  assert.equal(h.els.rotateBtn.hidden, false);
+  h.els.rotateBtn.trigger("click");
+  assert.match(h.els.rotateBtn.textContent, /90°/);
+  assert.ok(ws.sent.some((m) => m.type === "rotate" && m.angle === 90));
+  h.els.rotateBtn.trigger("click");
+  assert.ok(ws.sent.some((m) => m.type === "rotate" && m.angle === 180));
+
   // Answer timeout fires when receiver does not reply (M-2).
   assert.equal(h.timers.fireByMs(15000), 1);
   assert.match(h.els.error.textContent, /No response from MagicMirror/);
+  assert.equal(h.els.rotateBtn.hidden, true);
   assert.ok(ws.sent.some((m) => m.type === "stop"));
 });
 

@@ -8,8 +8,7 @@
   const DISCONNECT_GRACE_MS = 8000;
   const RECONNECT_DELAY_MS = 3000;
   const BUSY_RETRY_DELAY_MS = 5000;
-  const MAX_VIDEO_WIDTH = 1920;
-  const MAX_VIDEO_HEIGHT = 1080;
+  const MAX_VIDEO_DIMENSION = 1920;
   const MAX_VIDEO_FPS = 30;
   const MAX_VIDEO_BITRATE_BPS = 4_000_000;
 
@@ -29,6 +28,7 @@
       statusOffline: "サーバーから切断されました",
       statusBusy: "別の端末が画面を共有中です（空いたら自動で接続します）",
       share: "画面を共有",
+      rotate: "画面を90°回転",
       stop: "共有を停止",
       pinLabel: "PIN",
       pinOk: "OK",
@@ -72,6 +72,7 @@
       statusOffline: "Disconnected from the server",
       statusBusy: "Another device is casting (will connect when it finishes)",
       share: "Share screen",
+      rotate: "Rotate 90°",
       stop: "Stop sharing",
       pinLabel: "PIN",
       pinOk: "OK",
@@ -120,6 +121,7 @@
     audioLabel: document.getElementById("audioLabel"),
     shareBtn: document.getElementById("shareBtn"),
     shareLabel: document.getElementById("shareLabel"),
+    rotateBtn: document.getElementById("rotateBtn"),
     stopBtn: document.getElementById("stopBtn"),
     hint: document.getElementById("hint"),
     error: document.getElementById("error"),
@@ -134,6 +136,7 @@
   els.pinBtn.textContent = t.pinOk;
   els.audioLabel.textContent = t.audioLabel;
   els.shareLabel.textContent = t.share;
+  if (els.rotateBtn) els.rotateBtn.textContent = t.rotate;
   els.stopBtn.textContent = t.stop;
   els.hint.textContent = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? `${t.hint} ${t.hintMobile}` : t.hint;
   els.footerNote.textContent = t.footer;
@@ -159,6 +162,7 @@
   let iceRestartCount = 0;
   let picking = false;
   let peerConnected = false;
+  let rotationAngle = 0;
   let pageUnloading = false;
 
   function wsIsOpen() {
@@ -193,12 +197,22 @@
     els.error.hidden = true;
   }
 
+  function updateRotateLabel() {
+    if (!els.rotateBtn) return;
+    els.rotateBtn.textContent = rotationAngle ? `${t.rotate} (${rotationAngle}°)` : t.rotate;
+  }
+
   function updateButtons() {
     const connected = wsIsOpen();
     const sharing = Boolean(stream || pc);
 
     els.shareBtn.disabled = !(ready && connected && !sharing && !picking);
     els.shareBtn.hidden = sharing;
+    if (els.rotateBtn) {
+      els.rotateBtn.hidden = !sharing;
+      els.rotateBtn.disabled = !connected;
+      updateRotateLabel();
+    }
     els.stopBtn.hidden = !sharing;
 
     els.pinRow.hidden = !(pinRequired && !ready);
@@ -547,6 +561,7 @@
     clearPeerTimers();
     iceRestartCount = 0;
     peerConnected = false;
+    rotationAngle = 0;
 
     const conn = pc;
     pc = null;
@@ -668,9 +683,11 @@
     }
 
     const wantAudio = serverAudio && Boolean(els.audioCheck && els.audioCheck.checked);
+    // Keep constraints orientation-neutral so mobile portrait <-> landscape
+    // screen rotations are not biased toward landscape.
     const videoConstraints = {
-      width: { ideal: MAX_VIDEO_WIDTH, max: MAX_VIDEO_WIDTH },
-      height: { ideal: MAX_VIDEO_HEIGHT, max: MAX_VIDEO_HEIGHT },
+      width: { max: MAX_VIDEO_DIMENSION },
+      height: { max: MAX_VIDEO_DIMENSION },
       frameRate: { ideal: MAX_VIDEO_FPS, max: MAX_VIDEO_FPS }
     };
 
@@ -775,6 +792,15 @@
       if (ready) setStatus("ready", t.statusReady);
     });
   });
+
+  if (els.rotateBtn) {
+    els.rotateBtn.addEventListener("click", () => {
+      if (!(stream || pc) || !wsIsOpen()) return;
+      rotationAngle = (rotationAngle + 90) % 360;
+      updateRotateLabel();
+      sendJson({ type: "rotate", angle: rotationAngle });
+    });
+  }
 
   els.stopBtn.addEventListener("click", () => {
     stopLocal(true);

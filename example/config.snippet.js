@@ -15,6 +15,8 @@ module.exports = {
     allowedHosts: [],
     // Optional digits-only string PIN (e.g. "0482"). Must be a string, not a number.
     pin: "",
+    // Optional base video rotation in degrees (0, 90, 180, or 270)
+    rotation: 0,
     // Play sender audio when the user checks "Share audio too" on the sender page
     audio: false,
     // Pause and mute other media elements and block speechSynthesis while casting

@@ -14,6 +14,27 @@ const ICE_RESTART_DELAY_MS = 2500;
 const DISCONNECT_GRACE_MS = 8000;
 const ICE_RESTART_GRACE_MS = 8000;
 
+const VALID_ROTATIONS = new Set([0, 90, 180, 270]);
+
+function normalizeRotation(value) {
+  const n = Number(value);
+  return VALID_ROTATIONS.has(n) ? n : 0;
+}
+
+/**
+ * Strip the urn:3gpp:video-orientation RTP header extension from a remote offer
+ * SDP so mobile WebRTC senders rotate frames upright before encoding instead
+ * of relying on Raspberry Pi / Electron to honor the CVO metadata header.
+ */
+function stripVideoOrientationExtmap(sdp) {
+  if (typeof sdp !== "string") return sdp;
+  const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+  return sdp
+    .split(/\r?\n/)
+    .filter((line) => !/^a=extmap:\d+(?:\/[a-z]+)?\s+urn:3gpp:video-orientation(?:\s|$)/i.test(line))
+    .join(eol);
+}
+
 function waitForIceGathering(pc, timeoutMs) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
@@ -47,6 +68,9 @@ Module.register("MMM-CastReceiver", {
 
     // Optional digits-only string PIN required on the sender page (e.g. "0482"). Empty = no PIN.
     pin: "",
+
+    // Optional base video rotation in degrees (0, 90, 180, or 270).
+    rotation: 0,
 
     // Receive audio from the sender (default false = video only, muted).
     audio: false,
@@ -96,6 +120,7 @@ Module.register("MMM-CastReceiver", {
     this._iceRestartAttempted = false;
     this._offerSeq = 0;
     this._castConnected = false;
+    this._senderRotation = 0;
     this._lastStatus = null;
 
     this._buildOverlay();
@@ -115,6 +140,9 @@ Module.register("MMM-CastReceiver", {
 
     if (payload.type === "offer") {
       this._handleOffer(payload);
+    } else if (payload.type === "rotate") {
+      this._senderRotation = normalizeRotation(payload.angle);
+      this._applyRotation();
     } else if (payload.type === "stop") {
       this._handleRemoteStop(payload.reason);
     }
@@ -165,6 +193,16 @@ Module.register("MMM-CastReceiver", {
 
     this._overlay = overlay;
     this._video = video;
+    this._applyRotation();
+  },
+
+  _applyRotation() {
+    if (!this._video) return;
+    const total = (normalizeRotation(this.config.rotation) + this._senderRotation) % 360;
+    this._video.classList.remove("rot-90", "rot-180", "rot-270");
+    if (total === 90 || total === 180 || total === 270) {
+      this._video.classList.add(`rot-${total}`);
+    }
   },
 
   // ── Cast mode (fullscreen / mute others) ───────────────────
@@ -196,6 +234,8 @@ Module.register("MMM-CastReceiver", {
       }
       this._video.srcObject = null;
     }
+    this._senderRotation = 0;
+    this._applyRotation();
     this._restoreOtherMedia();
     this._showOtherModules();
     document.body.classList.remove("mmm-cast-active");
@@ -368,6 +408,7 @@ Module.register("MMM-CastReceiver", {
     const seq = this._offerSeq;
     const isIceRestart = Boolean(msg && msg.iceRestart);
     const shouldUnmute = Boolean(this.config.audio && msg && msg.audio);
+    const sanitizedSdp = stripVideoOrientationExtmap(msg.sdp);
 
     this._enterCastMode();
 
@@ -376,7 +417,7 @@ Module.register("MMM-CastReceiver", {
       const existingPc = this._pc;
       this._shouldUnmute = shouldUnmute;
       try {
-        await existingPc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+        await existingPc.setRemoteDescription({ type: "offer", sdp: sanitizedSdp });
         if (this._offerSeq !== seq || this._pc !== existingPc) return;
         const answer = await existingPc.createAnswer();
         if (this._offerSeq !== seq || this._pc !== existingPc) return;
@@ -405,6 +446,10 @@ Module.register("MMM-CastReceiver", {
     this._castConnected = false;
     this._iceRestartAttempted = isIceRestart;
     this._shouldUnmute = shouldUnmute;
+    if (!isIceRestart) {
+      this._senderRotation = 0;
+    }
+    this._applyRotation();
 
     const pc = new RTCPeerConnection({ iceServers: [] });
     const fallbackStream = new MediaStream();
@@ -483,7 +528,7 @@ Module.register("MMM-CastReceiver", {
     };
 
     try {
-      await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+      await pc.setRemoteDescription({ type: "offer", sdp: sanitizedSdp });
       if (this._offerSeq !== seq || this._pc !== pc) return;
       const answer = await pc.createAnswer();
       if (this._offerSeq !== seq || this._pc !== pc) return;

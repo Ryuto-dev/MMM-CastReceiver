@@ -118,6 +118,13 @@ test("node_helper initializes server, relays offer/answer/ice-restart/stop, and 
     );
     assert.equal(offerNote.payload.sdp, offerSdp);
 
+    ws.send(JSON.stringify({ type: "rotate", angle: 90 }));
+    const rotateNote = await waitForNotification(
+      notifications,
+      (n) => n.notification === "CAST_SIGNAL" && n.payload.type === "rotate"
+    );
+    assert.equal(rotateNote.payload.angle, 90);
+
     instance.socketNotificationReceived("CAST_SIGNAL", { type: "ice-restart" });
     instance.socketNotificationReceived("CAST_SIGNAL", { type: "answer", sdp: offerSdp });
     await new Promise((resolve) => setTimeout(resolve, 60));
