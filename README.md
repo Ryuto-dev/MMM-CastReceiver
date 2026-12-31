@@ -1,5 +1,9 @@
 # MMM-CastReceiver
 
+[![CI](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml/badge.svg)](https://github.com/Ryuto-dev/MMM-CastReceiver/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
+
 [MagicMirror²](https://magicmirror.builders/) で、PC・Mac・iPhone の画面を **WebRTC** で受け取って全画面表示するためのモジュールです。
 映像の受信を始めると MagicMirror の各モジュールを隠して他の音声を止め、映像だけを全画面で表示します。送信側が終了すると自動で元の画面に戻ります。
 
@@ -37,7 +41,7 @@ npm install --omit=dev
   position: "top_left", // オーバーレイは body 直下に描画されるため位置は影響しません
   config: {
     port: 8090,
-    receiverName: "HomeMoniter"
+    receiverName: "HomeMonitor"
   }
 },
 ```
@@ -78,7 +82,7 @@ MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起�
 | `port` | `8090` | HTTPS / WSS サーバーのポート |
 | `bind` | `"0.0.0.0"` | 待ち受けるアドレス。特定の NIC だけにしたい場合は `"192.168.1.107"` など |
 | `allowedSubnets` | `["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]` | 接続を許可する IPv4 CIDR の配列。**空にすると全拒否**。HTTP（送信ページ）と WebSocket の両方に適用 |
-| `pin` | `""` | 送信ページで要求する PIN。空なら不要。5 回失敗で接続を切断 |
+| `pin` | `""` | 送信ページで要求する数字のみの PIN（`0-9`）。空なら不要。試行回数制限はありません |
 | `audio` | `false` | `true` で送信側の音声も再生。送信ページで「音声も送る」をチェックした場合のみ音声が届く |
 | `muteOthers` | `true` | 共有中にページ内の他のメディアを停止・ミュートする |
 | `receiverName` | `"MagicMirror"` | 送信ページに表示する受信機名 |
@@ -98,7 +102,7 @@ MagicMirror を再起動すると、`node_helper` が HTTPS サーバーを起�
 
 - 待ち受けは既定で全インターフェースですが、`allowedSubnets` による送信元 IPv4 制限を HTTP・WebSocket の両方で行います。既定ではプライベート IP とループバックのみ許可します。
 - シグナリングは WSS（TLS）、映像・音声は WebRTC の DTLS-SRTP で暗号化されます。STUN/TURN は使わず、LAN 内のホスト候補のみで P2P 接続します。
-- PIN は平文比較ではなくハッシュ比較（`timingSafeEqual`）で、5 回失敗すると切断します。
+- PIN は数字のみ（`0-9`）で、平文比較ではなくハッシュ比較（`timingSafeEqual`）を行います。試行回数制限はありません。
 - 同時に共有できる端末は 1 台です。共有中の別端末からの接続は `busy` として拒否し、空くと自動で接続できます。
 - インターネットにポートを公開しないでください。Tailscale 経由で使う場合は `allowedSubnets` に `100.64.0.0/10` を追加してください。
 
@@ -166,17 +170,25 @@ MMM-CastReceiver/
 - AirPlay（iPhone 標準の画面ミラーリング）は非対応です。iOS 26 以前の iPhone や、AirPlay をどうしても使いたい場合は別プロセスの `uxplay` が必要になります。本モジュールはコア機能に影響を与えずに後からオプション連携を追加できる構成にしていますが、v0.1 では含みません。
 - `audio: true` の音声キャプチャはブラウザ・OS によって対応状況が異なります（Chrome/Edge はタブ音声やシステム音声の共有に対応、Safari は制限あり）。
 - 受信は1台の送信元のみ。複数同時共有はできません。
+- MagicMirror のフロントエンドを同時に複数ブラウザで開いている場合、各クライアントが `offer` を受信して応答が競合する可能性があります（通常は MagicMirror 本体画面 1 台での利用を想定しています）。
 - 解像度・フレームレートは送信側ブラウザの画面共有に依存します（送信ページでフレームレート上限 30fps を要求）。
 
 ## 開発
 
 ```bash
 npm install
+npm run check
 npm test
 ```
 
-`node --test` でネットワーク判定・証明書生成・シグナリングサーバーのテストを実行します。
+`npm run check` で全 JS ファイルの構文チェック、`npm test`（`node --test`）でネットワーク判定・証明書生成・シグナリングサーバーのテストを実行します。
+
+## コントリビューション・セキュリティ・変更履歴
+
+- コントリビューションガイド: [CONTRIBUTING.md](CONTRIBUTING.md)
+- セキュリティポリシー: [SECURITY.md](SECURITY.md)
+- 変更履歴: [CHANGELOG.md](CHANGELOG.md)
 
 ## ライセンス
 
-MIT © 2026 Ryuto-dev
+[MIT](LICENSE) © 2026 Ryuto-dev

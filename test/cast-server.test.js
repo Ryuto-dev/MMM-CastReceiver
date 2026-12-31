@@ -13,7 +13,6 @@ const ANSWER_SDP = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9
 
 let cert;
 let key;
-let credCounter = 0;
 
 test.before(async () => {
   const pems = await generateSelfSignedCertificate({ log: () => {} });
@@ -83,10 +82,10 @@ async function startServer(overrides = {}) {
   return server;
 }
 
-function httpGet(port, requestPath) {
+function httpRequest(port, requestPath, method = "GET") {
   return new Promise((resolve, reject) => {
-    const req = https.get(
-      { host: "127.0.0.1", port, path: requestPath, rejectUnauthorized: false },
+    const req = https.request(
+      { host: "127.0.0.1", port, path: requestPath, method, rejectUnauthorized: false },
       (res) => {
         const chunks = [];
         res.on("data", (chunk) => chunks.push(chunk));
@@ -100,7 +99,12 @@ function httpGet(port, requestPath) {
       }
     );
     req.on("error", reject);
+    req.end();
   });
+}
+
+function httpGet(port, requestPath) {
+  return httpRequest(port, requestPath, "GET");
 }
 
 async function waitForState(server, expected, timeoutMs = 3000) {
@@ -124,7 +128,7 @@ function nextEvent(emitter, name, timeoutMs = 3000) {
 }
 
 test("serves the sender page and /api/info over HTTPS", async () => {
-  const server = await startServer({ receiverName: "HomeMoniter", audio: false, pin: "1234" });
+  const server = await startServer({ receiverName: "HomeMonitor", audio: false, pin: "1234" });
   try {
     const page = await httpGet(server.port, "/");
     assert.equal(page.status, 200);
@@ -135,10 +139,25 @@ test("serves the sender page and /api/info over HTTPS", async () => {
     const info = await httpGet(server.port, "/api/info");
     assert.equal(info.status, 200);
     const json = JSON.parse(info.body);
-    assert.equal(json.receiverName, "HomeMoniter");
+    assert.equal(json.receiverName, "HomeMonitor");
     assert.equal(json.audioEnabled, false);
     assert.equal(json.pinRequired, true);
     assert.equal(typeof json.version, "string");
+  } finally {
+    server.stop();
+  }
+});
+
+test("supports HEAD / and rejects POST / with 405", async () => {
+  const server = await startServer();
+  try {
+    const head = await httpRequest(server.port, "/", "HEAD");
+    assert.equal(head.status, 200);
+    assert.equal(head.body, "");
+
+    const post = await httpRequest(server.port, "/", "POST");
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.allow, "GET, HEAD");
   } finally {
     server.stop();
   }
@@ -164,13 +183,27 @@ test("rejects HTTP requests from outside allowedSubnets and blocks path traversa
   }
 });
 
+test("rejects WebSocket connections from outside allowedSubnets", async () => {
+  const blocked = await startServer({ allowedSubnets: ["10.0.0.0/8"] });
+  const client = connectWs(blocked.port);
+  try {
+    await client.opened;
+    const err = await client.waitFor((m) => m.type === "error");
+    assert.equal(err.code, "forbidden");
+    assert.equal(await client.closed, 1008);
+  } finally {
+    client.ws.close();
+    blocked.stop();
+  }
+});
+
 test("relays offer to the frontend and answer back to the sender", async () => {
-  const server = await startServer({ receiverName: "HomeMoniter" });
+  const server = await startServer({ receiverName: "HomeMonitor" });
   const client = connectWs(server.port);
   try {
     await client.opened;
     const hello = await client.waitFor((m) => m.type === "hello");
-    assert.equal(hello.receiverName, "HomeMoniter");
+    assert.equal(hello.receiverName, "HomeMonitor");
     assert.equal(hello.pinRequired, false);
     await client.waitFor((m) => m.type === "ready");
 
@@ -201,19 +234,32 @@ test("relays offer to the frontend and answer back to the sender", async () => {
   }
 });
 
-test("receiver-initiated stop is sent to the sender", async () => {
+test("receiver-initiated stop forwards reason or defaults to receiver-stopped", async () => {
   const server = await startServer();
   const client = connectWs(server.port);
   try {
     await client.opened;
     await client.waitFor((m) => m.type === "ready");
-    const offerPromise = nextEvent(server, "offer");
+    let offerPromise = nextEvent(server, "offer");
+    client.ws.send(JSON.stringify({ type: "offer", sdp: OFFER_SDP }));
+    await offerPromise;
+
+    server.relayFromFrontend({ type: "stop", reason: "connection-timeout" });
+    const firstStop = await client.waitFor(
+      (m) => m.type === "stop" && m.reason === "connection-timeout"
+    );
+    assert.equal(firstStop.reason, "connection-timeout");
+    assert.equal(server.getStatus().state, "waiting");
+
+    offerPromise = nextEvent(server, "offer");
     client.ws.send(JSON.stringify({ type: "offer", sdp: OFFER_SDP }));
     await offerPromise;
 
     server.relayFromFrontend({ type: "stop" });
-    const stop = await client.waitFor((m) => m.type === "stop");
-    assert.equal(stop.reason, "receiver-stopped");
+    const defaultStop = await client.waitFor(
+      (m) => m.type === "stop" && m.reason === "receiver-stopped"
+    );
+    assert.equal(defaultStop.reason, "receiver-stopped");
     assert.equal(server.getStatus().state, "waiting");
   } finally {
     client.ws.close();
@@ -243,6 +289,44 @@ test("ignores invalid SDP and answers in the wrong state", async () => {
   }
 });
 
+test("rejects oversized SDP offers with bad-offer without disconnecting", async () => {
+  const server = await startServer();
+  const client = connectWs(server.port);
+  try {
+    await client.opened;
+    await client.waitFor((m) => m.type === "ready");
+
+    const oversized = `v=0\r\n${"a".repeat(205 * 1024)}`;
+    client.ws.send(JSON.stringify({ type: "offer", sdp: oversized }));
+    const err = await client.waitFor((m) => m.type === "error");
+    assert.equal(err.code, "bad-offer");
+    assert.equal(server.getStatus().state, "waiting");
+    assert.equal(client.ws.readyState, WebSocket.OPEN);
+  } finally {
+    client.ws.close();
+    server.stop();
+  }
+});
+
+test("validates digits-only PIN option in CastServer constructor", async () => {
+  for (const invalid of ["abc", "12a", -1, 12.5]) {
+    assert.throws(
+      () => new CastServer({ cert, key, pin: invalid }),
+      /digits \(0-9\) only/
+    );
+  }
+  const leadingZero = await startServer({ pin: "0482" });
+  leadingZero.stop();
+  const numericInt = await startServer({ pin: 4821 });
+  numericInt.stop();
+  const zeroPin = await startServer({ pin: 0 });
+  try {
+    assert.equal(zeroPin.getStatus().pinRequired, true);
+  } finally {
+    zeroPin.stop();
+  }
+});
+
 test("PIN authentication gates offers", async () => {
   const server = await startServer({ pin: "4821" });
   const client = connectWs(server.port);
@@ -258,7 +342,7 @@ test("PIN authentication gates offers", async () => {
 
     client.ws.send(JSON.stringify({ type: "auth", pin: "0000" }));
     const failed = await client.waitFor((m) => m.type === "auth-failed");
-    assert.equal(failed.attemptsLeft, 4);
+    assert.equal("attemptsLeft" in failed, false);
 
     client.ws.send(JSON.stringify({ type: "auth", pin: "4821" }));
     await client.waitFor((m) => m.type === "ready");
@@ -272,19 +356,26 @@ test("PIN authentication gates offers", async () => {
   }
 });
 
-test("PIN lockout closes the connection after too many attempts", async () => {
-  const server = await startServer({ pin: "9999" });
+test("PIN allows unlimited retries and rejects non-numeric input without closing", async () => {
+  const server = await startServer({ pin: "0999" });
   const client = connectWs(server.port);
   try {
     await client.opened;
     await client.waitFor((m) => m.type === "hello");
-    for (let i = 0; i < 5; i += 1) {
-      client.ws.send(JSON.stringify({ type: "auth", pin: "wrong" }));
+
+    for (let i = 0; i < 10; i += 1) {
+      const attempt = i === 0 ? "abcd" : String(i).padStart(4, "0");
+      client.ws.send(JSON.stringify({ type: "auth", pin: attempt }));
     }
-    const err = await client.waitFor((m) => m.type === "error" && m.code === "auth-failed");
-    assert.ok(err);
-    const code = await client.closed;
-    assert.equal(code, 1008);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const failures = client.messages.filter((m) => m.type === "auth-failed");
+    assert.equal(failures.length, 10);
+    assert.equal(failures.every((m) => !("attemptsLeft" in m)), true);
+    assert.equal(client.ws.readyState, WebSocket.OPEN);
+
+    client.ws.send(JSON.stringify({ type: "auth", pin: "0999" }));
+    await client.waitFor((m) => m.type === "ready");
+    assert.equal(server.getStatus().state, "waiting");
   } finally {
     client.ws.close();
     server.stop();
@@ -407,7 +498,6 @@ test("re-registering frontend while negotiating re-sends the offer", async () =>
 test("each server gets an ephemeral port when port is 0", async () => {
   const a = await startServer();
   const b = await startServer();
-  credCounter += 1;
   try {
     assert.notEqual(a.port, b.port);
     assert.ok(a.port > 0);
@@ -415,5 +505,4 @@ test("each server gets an ephemeral port when port is 0", async () => {
     a.stop();
     b.stop();
   }
-  assert.equal(credCounter, 1);
 });

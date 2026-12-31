@@ -35,14 +35,16 @@
       errCancelled: "画面共有がキャンセルされました。",
       errShare: "画面共有を開始できませんでした:",
       pinWrong: "PINが違います。",
-      attemptsLeft: "残り回数",
-      errPinTooMany: "PINの試行回数が上限に達しました。ページを再読み込みしてください。",
+      pinDigitsOnly: "PINは数字のみで入力してください。",
       errBusy: "別の端末がすでに画面を共有しています。終了すると自動で接続します。",
       errReplaced: "別の接続に切り替わりました。",
       errForbidden: "この端末からは接続できません（許可されたネットワーク外です）。",
       errWsError: "サーバーに接続できませんでした。",
       errWsClosed: "サーバーとの接続が切れました。",
       errConnectionFailed: "MagicMirror との映像接続に失敗しました。",
+      errReceiverTimeout: "MagicMirror との接続がタイムアウトしました。",
+      errReceiverNegotiation: "MagicMirror 側で接続処理に失敗しました。",
+      errReceiverReconnected: "MagicMirror が再読み込みされたため共有を終了しました。",
       errNegotiation: "接続処理でエラーが発生しました:",
       errUnknown: "エラーが発生しました。"
     },
@@ -73,14 +75,16 @@
       errCancelled: "Screen sharing was cancelled.",
       errShare: "Could not start screen sharing:",
       pinWrong: "Incorrect PIN.",
-      attemptsLeft: "attempts left",
-      errPinTooMany: "Too many PIN attempts. Please reload the page.",
+      pinDigitsOnly: "Enter digits (0-9) only.",
       errBusy: "Another device is already casting. This page will connect automatically when it finishes.",
       errReplaced: "Replaced by another connection.",
       errForbidden: "This device is not allowed to connect (outside the allowed network).",
       errWsError: "Could not connect to the server.",
       errWsClosed: "The connection to the server was closed.",
       errConnectionFailed: "Failed to establish the video connection to MagicMirror.",
+      errReceiverTimeout: "Connection to MagicMirror timed out.",
+      errReceiverNegotiation: "MagicMirror failed to negotiate the connection.",
+      errReceiverReconnected: "Sharing stopped because MagicMirror reloaded.",
       errNegotiation: "Connection error:",
       errUnknown: "An error occurred."
     }
@@ -276,8 +280,7 @@
       }
 
       case "auth-failed": {
-        const left = typeof msg.attemptsLeft === "number" ? ` (${t.attemptsLeft}: ${msg.attemptsLeft})` : "";
-        setError(t.pinWrong + left);
+        setError(t.pinWrong);
         els.pinInput.focus();
         els.pinInput.select();
         break;
@@ -293,6 +296,16 @@
           stopLocal(false);
           if (ready) setStatus("ready", t.statusReady);
           updateButtons();
+        }
+        const reason = typeof msg.reason === "string" ? msg.reason : "";
+        if (reason === "connection-timeout") {
+          setError(t.errReceiverTimeout);
+        } else if (reason === "connection-failed" || reason === "connection-lost") {
+          setError(t.errConnectionFailed);
+        } else if (reason === "negotiation-failed") {
+          setError(t.errReceiverNegotiation);
+        } else if (reason === "receiver-reconnected") {
+          setError(t.errReceiverReconnected);
         }
         break;
       }
@@ -327,11 +340,6 @@
         setStatus("offline", t.errForbidden);
         setError(t.errForbidden);
         break;
-      case "auth-failed":
-        fatalClose = true;
-        setStatus("offline", t.errPinTooMany);
-        setError(t.errPinTooMany);
-        break;
       default:
         setError(msg.message || code || t.errUnknown);
         break;
@@ -342,10 +350,20 @@
 
   function submitPin() {
     if (!pinRequired || !wsIsOpen()) return;
+    const value = els.pinInput.value;
+    if (!/^\d+$/.test(value)) {
+      setError(t.pinDigitsOnly);
+      els.pinInput.focus();
+      return;
+    }
     clearError();
-    sendJson({ type: "auth", pin: els.pinInput.value });
+    sendJson({ type: "auth", pin: value });
   }
 
+  els.pinInput.addEventListener("input", () => {
+    const cleaned = els.pinInput.value.replace(/\D+/g, "");
+    if (els.pinInput.value !== cleaned) els.pinInput.value = cleaned;
+  });
   els.pinBtn.addEventListener("click", submitPin);
   els.pinInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -519,7 +537,7 @@
       }
     }
 
-    for (const track of captured.getTracks()) {
+    for (const track of captured.getVideoTracks()) {
       track.onended = () => {
         if (stream === captured) {
           stopLocal(true);
@@ -557,6 +575,10 @@
 
   function shutdown() {
     pageUnloading = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (pc || stream) {
       if (wsIsOpen()) sendJson({ type: "stop" });
       stopLocal(false);
@@ -572,6 +594,12 @@
 
   window.addEventListener("pagehide", shutdown);
   window.addEventListener("beforeunload", shutdown);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      pageUnloading = false;
+      if (!ws) connect();
+    }
+  });
 
   // ── Start ──────────────────────────────────────────────────
 

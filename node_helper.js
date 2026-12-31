@@ -1,4 +1,4 @@
-/* global NodeHelper, Log, require, module */
+/* global require, module, __dirname */
 
 /*
  * MMM-CastReceiver / node_helper.js
@@ -80,18 +80,30 @@ module.exports = NodeHelper.create({
       return;
     }
 
-    const server = new CastServer({
-      port: Number.isInteger(Number(config.port)) && Number(config.port) > 0 ? Number(config.port) : 8090,
-      host: config.bind || "0.0.0.0",
-      allowedSubnets: Array.isArray(config.allowedSubnets) ? config.allowedSubnets : [],
-      pin: typeof config.pin === "string" ? config.pin : config.pin ? String(config.pin) : "",
-      audio: Boolean(config.audio),
-      receiverName: config.receiverName || "MagicMirror",
-      publicDir: path.join(__dirname, "public"),
-      cert: credentials.cert,
-      key: credentials.key,
-      log: (msg) => console.log(`[MMM-CastReceiver] ${msg}`)
-    });
+    const parsedPort = Number(config.port);
+    const port =
+      Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 8090;
+    const pin = config.pin === undefined || config.pin === null ? "" : String(config.pin);
+
+    let server;
+    try {
+      server = new CastServer({
+        port,
+        host: config.bind || "0.0.0.0",
+        allowedSubnets: Array.isArray(config.allowedSubnets) ? config.allowedSubnets : [],
+        pin,
+        audio: Boolean(config.audio),
+        receiverName: config.receiverName || "MagicMirror",
+        publicDir: path.join(__dirname, "public"),
+        cert: credentials.cert,
+        key: credentials.key,
+        log: (msg) => console.log(`[MMM-CastReceiver] ${msg}`)
+      });
+    } catch (err) {
+      console.error(`[MMM-CastReceiver] Invalid configuration: ${err.message}`);
+      this.sendSocketNotification("CAST_ERROR", { message: `Invalid configuration: ${err.message}` });
+      return;
+    }
 
     server.on("offer", (payload) => {
       this.sendSocketNotification("CAST_SIGNAL", payload);
@@ -106,7 +118,7 @@ module.exports = NodeHelper.create({
     try {
       await server.start();
     } catch (err) {
-      const hint = err && err.code === "EADDRINUSE" ? ` (port ${config.port || 8090} is already in use)` : "";
+      const hint = err && err.code === "EADDRINUSE" ? ` (port ${port} is already in use)` : "";
       console.error(`[MMM-CastReceiver] Failed to start HTTPS server: ${err.message}${hint}`);
       this.sendSocketNotification("CAST_ERROR", {
         message: `Failed to start HTTPS server: ${err.message}${hint}`

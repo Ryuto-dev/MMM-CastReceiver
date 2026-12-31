@@ -21,6 +21,7 @@ test("generated certificate includes localhost and loopback SANs and matches its
   const pems = await generateSelfSignedCertificate({ log: () => {} });
   const cert = new X509Certificate(pems.cert);
   assert.match(cert.subjectAltName, /DNS:localhost/);
+  assert.doesNotMatch(cert.subjectAltName, /\.local\.local\b/i);
   assert.match(cert.subjectAltName, /IP Address:127\.0\.0\.1/);
   assert.equal(cert.checkPrivateKey(createPrivateKey(pems.key)), true);
   assert.ok(new Date(cert.validTo) > new Date(cert.validFrom));

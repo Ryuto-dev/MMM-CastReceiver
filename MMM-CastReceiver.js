@@ -245,7 +245,7 @@ Module.register("MMM-CastReceiver", {
     for (const { el, muted, paused } of this._savedMedia) {
       try {
         el.muted = muted;
-        if (!paused) {
+        if (!paused && el.isConnected) {
           const p = el.play();
           if (p && typeof p.catch === "function") p.catch(() => {});
         }
@@ -268,15 +268,22 @@ Module.register("MMM-CastReceiver", {
     this._castConnected = false;
 
     const pc = new RTCPeerConnection({ iceServers: [] });
+    const fallbackStream = new MediaStream();
+    const shouldUnmute = Boolean(this.config.audio && msg.audio);
     this._pc = pc;
 
     pc.ontrack = (event) => {
       if (this._pc !== pc) return;
-      const stream =
-        event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
-      if (event.track.kind === "video") {
+      let stream = event.streams && event.streams[0];
+      if (!stream) {
+        fallbackStream.addTrack(event.track);
+        stream = fallbackStream;
+      }
+      if (this._video.srcObject !== stream) {
         this._video.srcObject = stream;
-        this._video.muted = !this.config.audio;
+      }
+      if (event.track.kind === "video" || this._video.paused) {
+        this._video.muted = !shouldUnmute;
         const p = this._video.play();
         if (p && typeof p.catch === "function") {
           p.catch((err) => {

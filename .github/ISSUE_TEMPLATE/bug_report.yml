@@ -1,0 +1,42 @@
+name: Bug Report
+description: 不具合・エラーを報告する / Report a bug or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 現象 / Summary
+      description: 何が起きたか、本来どう動くべきかを簡潔に書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順 / Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: receiver
+    attributes:
+      label: 受信側環境 / Receiver environment
+      description: OS、Raspberry Pi モデル、MagicMirror² バージョン、Node.js バージョン
+      placeholder: "Raspberry Pi OS / MagicMirror 2.x / Node.js 20.x"
+    validations:
+      required: true
+  - type: input
+    id: sender
+    attributes:
+      label: 送信側環境 / Sender environment
+      description: OS とブラウザ（例：Windows 11 / Chrome、macOS / Safari、iOS 27 / Safari）
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: ログ・エラーメッセージ / Logs
+      description: "[MMM-CastReceiver] で始まるログなど（IP や PIN などの機密情報は伏せてください）"
+      render: text
