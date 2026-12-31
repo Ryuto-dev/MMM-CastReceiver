@@ -1,0 +1,29 @@
+{
+  "name": "mmm-castreceiver",
+  "version": "0.1.0",
+  "description": "MagicMirror² module that receives WebRTC screen shares (Windows / Mac / iPhone) and shows them fullscreen with automatic overlay and muting.",
+  "main": "MMM-CastReceiver.js",
+  "type": "commonjs",
+  "license": "MIT",
+  "author": "Ryuto-dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ryuto-dev/MMM-CastReceiver.git"
+  },
+  "keywords": [
+    "MagicMirror",
+    "MagicMirror²",
+    "module",
+    "webrtc",
+    "screencast",
+    "screen-sharing",
+    "presentation"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "selfsigned": "^5.5.0",
+    "ws": "^8.23.4"
+  }
+}

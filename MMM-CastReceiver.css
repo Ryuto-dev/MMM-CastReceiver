@@ -1,0 +1,73 @@
+/* MMM-CastReceiver: fullscreen overlay that sits above every MagicMirror region. */
+
+body.mmm-cast-active .region {
+  visibility: hidden !important;
+}
+
+.mmm-cast-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #000 !important;
+  z-index: 2147483647 !important;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.mmm-cast-overlay.visible {
+  display: flex !important;
+}
+
+.mmm-cast-overlay.visible,
+.mmm-cast-overlay.visible * {
+  cursor: none !important;
+}
+
+.mmm-cast-video {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: contain !important;
+  background: #000 !important;
+  display: block;
+}
+
+.mmm-cast-spinner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: #d8d8d8;
+  font-family: "Roboto Condensed", "Noto Sans JP", sans-serif;
+  font-size: 20px;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+
+.mmm-cast-overlay.playing .mmm-cast-spinner {
+  display: none;
+}
+
+.mmm-cast-spinner-ring {
+  width: 44px;
+  height: 44px;
+  border: 3px solid rgba(255, 255, 255, 0.18);
+  border-top-color: rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  animation: mmm-cast-spin 0.9s linear infinite;
+}
+
+@keyframes mmm-cast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
