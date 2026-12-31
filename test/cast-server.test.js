@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const https = require("node:https");
+const os = require("node:os");
 const path = require("node:path");
 const { WebSocket } = require("ws");
 const { CastServer } = require("../lib/cast-server");
@@ -20,8 +21,8 @@ test.before(async () => {
   key = pems.key;
 });
 
-function connectWs(port) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, { rejectUnauthorized: false });
+function connectWs(port, options = {}) {
+  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, { rejectUnauthorized: false, ...options });
   const messages = [];
   const waiters = [];
 
@@ -82,10 +83,53 @@ async function startServer(overrides = {}) {
   return server;
 }
 
-function httpRequest(port, requestPath, method = "GET") {
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Resolve with the status code of a WebSocket handshake that was rejected. */
+function connectWsRejected(port, options = {}) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, {
+      rejectUnauthorized: false,
+      ...options
+    });
+    const timer = setTimeout(() => {
+      ws.terminate();
+      reject(new Error("Timed out waiting for the handshake to be rejected"));
+    }, 3000);
+    ws.once("open", () => {
+      clearTimeout(timer);
+      ws.close();
+      reject(new Error("Expected the WebSocket handshake to be rejected"));
+    });
+    ws.once("unexpected-response", (req, res) => {
+      clearTimeout(timer);
+      const code = res.statusCode;
+      res.resume();
+      resolve(code);
+    });
+    ws.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+async function waitForCount(client, pred, count, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (client.messages.filter(pred).length < count) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for ${count} matching WebSocket messages`);
+    }
+    await sleep(5);
+  }
+}
+
+function httpRequest(port, requestPath, method = "GET", headers = {}) {
   return new Promise((resolve, reject) => {
     const req = https.request(
-      { host: "127.0.0.1", port, path: requestPath, method, rejectUnauthorized: false },
+      { host: "127.0.0.1", port, path: requestPath, method, rejectUnauthorized: false, headers },
       (res) => {
         const chunks = [];
         res.on("data", (chunk) => chunks.push(chunk));
@@ -178,6 +222,120 @@ test("rejects HTTP requests from outside allowedSubnets and blocks path traversa
     assert.equal(traversal.status, 404);
     const missing = await httpGet(server.port, "/does-not-exist.js");
     assert.equal(missing.status, 404);
+  } finally {
+    server.stop();
+  }
+});
+
+test("rejects HTTP requests whose Host header is not this server", async () => {
+  const server = await startServer();
+  try {
+    const attacker = await httpRequest(server.port, "/api/info", "GET", {
+      Host: "attacker.example"
+    });
+    assert.equal(attacker.status, 403);
+    assert.equal(attacker.body, "Forbidden");
+
+    const wrongPort = await httpRequest(server.port, "/api/info", "GET", {
+      Host: `127.0.0.1:${server.port + 1}`
+    });
+    assert.equal(wrongPort.status, 403);
+
+    const wrongPortLocalhost = await httpRequest(server.port, "/api/info", "GET", {
+      Host: `localhost:${server.port + 1}`
+    });
+    assert.equal(wrongPortLocalhost.status, 403);
+
+    const spoofed = await httpRequest(server.port, "/api/info", "GET", {
+      Host: `evil-localhost:${server.port}`
+    });
+    assert.equal(spoofed.status, 403);
+
+    for (const host of [
+      `127.0.0.1:${server.port}`,
+      `localhost:${server.port}`,
+      `[::1]:${server.port}`,
+      `${os.hostname()}:${server.port}`,
+      `${os.hostname()}.local:${server.port}`
+    ]) {
+      const res = await httpRequest(server.port, "/api/info", "GET", { Host: host });
+      assert.equal(res.status, 200, `expected Host ${host} to be accepted`);
+    }
+  } finally {
+    server.stop();
+  }
+});
+
+test("allowedHosts adds extra Host names (with the server port or an explicit port)", async () => {
+  const server = await startServer({ allowedHosts: ["mirror.example.com", "proxy.example.com:443"] });
+  try {
+    const ownPort = await httpRequest(server.port, "/api/info", "GET", {
+      Host: `mirror.example.com:${server.port}`
+    });
+    assert.equal(ownPort.status, 200);
+
+    const noPort = await httpRequest(server.port, "/api/info", "GET", {
+      Host: "mirror.example.com"
+    });
+    assert.equal(noPort.status, 403);
+
+    const explicitPort = await httpRequest(server.port, "/api/info", "GET", {
+      Host: "proxy.example.com"
+    });
+    assert.equal(explicitPort.status, 200);
+
+    const notListed = await httpRequest(server.port, "/api/info", "GET", {
+      Host: `other.example.com:${server.port}`
+    });
+    assert.equal(notListed.status, 403);
+  } finally {
+    server.stop();
+  }
+});
+
+test("rejects WebSocket handshakes with a foreign Origin or Host", async () => {
+  const server = await startServer();
+  try {
+    const evilOrigin = await connectWsRejected(server.port, {
+      origin: "https://evil.example"
+    });
+    assert.equal(evilOrigin, 403);
+
+    const nullOrigin = await connectWsRejected(server.port, { origin: "null" });
+    assert.equal(nullOrigin, 403);
+
+    const wrongPortOrigin = await connectWsRejected(server.port, {
+      origin: `https://127.0.0.1:${server.port + 1}`
+    });
+    assert.equal(wrongPortOrigin, 403);
+
+    const httpOrigin = await connectWsRejected(server.port, {
+      origin: `http://127.0.0.1:${server.port}`
+    });
+    assert.equal(httpOrigin, 403);
+
+    const evilHost = await connectWsRejected(server.port, {
+      headers: { Host: "attacker.example" }
+    });
+    assert.equal(evilHost, 403);
+
+    // Matching Origin is accepted.
+    const good = connectWs(server.port, { origin: `https://127.0.0.1:${server.port}` });
+    try {
+      await good.opened;
+      await good.waitFor((m) => m.type === "hello");
+    } finally {
+      good.ws.close();
+    }
+
+    // Handshake without an Origin header (non-browser client) is accepted.
+    const noOrigin = connectWs(server.port);
+    try {
+      await noOrigin.opened;
+      await noOrigin.waitFor((m) => m.type === "hello");
+    } finally {
+      noOrigin.ws.close();
+    }
   } finally {
     server.stop();
   }
@@ -342,7 +500,8 @@ test("PIN authentication gates offers", async () => {
 
     client.ws.send(JSON.stringify({ type: "auth", pin: "0000" }));
     const failed = await client.waitFor((m) => m.type === "auth-failed");
-    assert.equal("attemptsLeft" in failed, false);
+    assert.equal(failed.attemptsLeft, 4);
+    assert.equal("locked" in failed, false);
 
     client.ws.send(JSON.stringify({ type: "auth", pin: "4821" }));
     await client.waitFor((m) => m.type === "ready");
@@ -356,32 +515,173 @@ test("PIN authentication gates offers", async () => {
   }
 });
 
-test("PIN allows unlimited retries and rejects non-numeric input without closing", async () => {
-  const server = await startServer({ pin: "0999" });
+test("rejects non-numeric PIN input and locks the client after repeated failures", async () => {
+  const server = await startServer({ pin: "0999", pinMaxAttempts: 5, pinLockoutMs: 10000 });
   const client = connectWs(server.port);
   try {
     await client.opened;
     await client.waitFor((m) => m.type === "hello");
 
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       const attempt = i === 0 ? "abcd" : String(i).padStart(4, "0");
       client.ws.send(JSON.stringify({ type: "auth", pin: attempt }));
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForCount(client, (m) => m.type === "auth-failed", 5);
     const failures = client.messages.filter((m) => m.type === "auth-failed");
-    assert.equal(failures.length, 10);
-    assert.equal(failures.every((m) => !("attemptsLeft" in m)), true);
+    assert.equal(failures[0].locked, undefined);
+    assert.equal(failures[0].attemptsLeft, 4);
+    assert.equal(failures[3].attemptsLeft, 1);
+    assert.equal(failures[4].locked, true);
+    assert.equal(failures[4].attemptsLeft, 0);
+    assert.ok(failures[4].retryAfterMs > 0);
+    assert.equal(failures[4].retryAfterSeconds, 10);
+    assert.match(failures[4].message, /Try again in 10 s/);
     assert.equal(client.ws.readyState, WebSocket.OPEN);
 
+    // Even the correct PIN is refused while the client is locked.
     client.ws.send(JSON.stringify({ type: "auth", pin: "0999" }));
-    await client.waitFor((m) => m.type === "ready");
-    assert.equal(server.getStatus().state, "waiting");
+    await waitForCount(client, (m) => m.type === "auth-failed", 6);
+    const locked = client.messages.filter((m) => m.type === "auth-failed")[5];
+    assert.equal(locked.locked, true);
+    assert.ok(locked.retryAfterMs > 0);
+    assert.equal(server.getStatus().state, "pin");
   } finally {
     client.ws.close();
     server.stop();
   }
 });
 
+test("PIN lockout expires and a successful PIN resets the failure counter", async () => {
+  const server = await startServer({
+    pin: "0999",
+    pinMaxAttempts: 5,
+    pinLockoutMs: 120,
+    pinLockoutMaxMs: 120
+  });
+  const client = connectWs(server.port);
+  try {
+    await client.opened;
+    await client.waitFor((m) => m.type === "hello");
+
+    for (let i = 0; i < 5; i += 1) {
+      client.ws.send(JSON.stringify({ type: "auth", pin: String(i).padStart(4, "0") }));
+    }
+    await waitForCount(client, (m) => m.type === "auth-failed", 5);
+    const locked = client.messages.filter((m) => m.type === "auth-failed")[4];
+    assert.equal(locked.locked, true);
+
+    client.ws.send(JSON.stringify({ type: "auth", pin: "0999" }));
+    await waitForCount(client, (m) => m.type === "auth-failed", 6);
+    assert.equal(server.getStatus().state, "pin");
+
+    await sleep(200);
+    client.ws.send(JSON.stringify({ type: "auth", pin: "0999" }));
+    await client.waitFor((m) => m.type === "ready");
+    assert.equal(server.getStatus().state, "waiting");
+
+    // The success cleared the failures for this IP: reconnect and fail 4 times
+    // again without being locked.
+    client.ws.close();
+    await client.closed;
+    const again = connectWs(server.port);
+    try {
+      await again.opened;
+      await again.waitFor((m) => m.type === "hello");
+      for (let i = 0; i < 4; i += 1) {
+        again.ws.send(JSON.stringify({ type: "auth", pin: String(i).padStart(4, "0") }));
+      }
+      await waitForCount(again, (m) => m.type === "auth-failed", 4);
+      const failures = again.messages.filter((m) => m.type === "auth-failed");
+      assert.equal(failures.every((m) => m.locked === undefined), true);
+      assert.equal(failures[3].attemptsLeft, 1);
+      again.ws.send(JSON.stringify({ type: "auth", pin: "0999" }));
+      await again.waitFor((m) => m.type === "ready");
+      assert.equal(server.getStatus().state, "waiting");
+    } finally {
+      again.ws.close();
+    }
+  } finally {
+    client.ws.close();
+    server.stop();
+  }
+});
+
+test("PIN lockout backs off exponentially per IP up to the cap", async () => {
+  const server = await startServer({
+    pin: "1234",
+    pinMaxAttempts: 5,
+    pinLockoutMs: 30000,
+    pinLockoutMaxMs: 300000
+  });
+  try {
+    const now = 1000;
+    let entry = null;
+    for (let i = 1; i <= 4; i += 1) {
+      entry = server._recordPinFailure("10.0.0.9", now);
+      assert.equal(entry.failures, i);
+      assert.equal(entry.lockedUntil, 0);
+    }
+    entry = server._recordPinFailure("10.0.0.9", now);
+    assert.equal(entry.lockedUntil, now + 30000);
+    entry = server._recordPinFailure("10.0.0.9", now + 1);
+    assert.equal(entry.lockedUntil, now + 1 + 60000);
+    entry = server._recordPinFailure("10.0.0.9", now + 1);
+    assert.equal(entry.lockedUntil, now + 1 + 120000);
+    entry = server._recordPinFailure("10.0.0.9", now + 1);
+    assert.equal(entry.lockedUntil, now + 1 + 240000);
+    entry = server._recordPinFailure("10.0.0.9", now + 1);
+    assert.equal(entry.lockedUntil, now + 1 + 300000);
+    entry = server._recordPinFailure("10.0.0.9", now + 1);
+    assert.equal(entry.lockedUntil, now + 1 + 300000);
+
+    // A different IP has its own counter.
+    const other = server._recordPinFailure("10.0.0.10", now + 1);
+    assert.equal(other.failures, 1);
+    assert.equal(other.lockedUntil, 0);
+  } finally {
+    server.stop();
+  }
+});
+
+test("PIN failure entries expire, stay bounded and are isolated per IP", async () => {
+  const server = await startServer({
+    pin: "1234",
+    pinMaxAttempts: 2,
+    pinLockoutMs: 1000,
+    pinLockoutMaxMs: 4000,
+    pinFailureTtlMs: 1000,
+    pinFailureMaxEntries: 3
+  });
+  try {
+    server._recordPinFailure("10.0.0.1", 1000);
+    assert.equal(server._pinFailures.get("10.0.0.1").failures, 1);
+    server._recordPinFailure("10.0.0.2", 1000);
+    assert.equal(server._pinFailures.get("10.0.0.2").failures, 1);
+
+    server._recordPinFailure("10.0.0.1", 1000);
+    assert.equal(server._pinFailures.get("10.0.0.1").lockedUntil, 2000);
+
+    // While the lockout is active the entry is kept even after the TTL.
+    server._prunePinFailures(1900);
+    assert.equal(server._pinFailures.has("10.0.0.1"), true);
+
+    // Once unlocked and older than the TTL, entries are removed.
+    server._prunePinFailures(2001);
+    assert.equal(server._pinFailures.size, 0);
+
+    // Size cap: adding a fourth fresh entry evicts the oldest one.
+    server._recordPinFailure("10.1.0.1", 5000);
+    server._recordPinFailure("10.1.0.2", 5000);
+    server._recordPinFailure("10.1.0.3", 5000);
+    assert.equal(server._pinFailures.size, 3);
+    server._recordPinFailure("10.1.0.4", 5000);
+    assert.equal(server._pinFailures.size, 3);
+    assert.equal(server._pinFailures.has("10.1.0.1"), false);
+    assert.equal(server._pinFailures.has("10.1.0.4"), true);
+  } finally {
+    server.stop();
+  }
+});
 test("an active session rejects a second sender as busy", async () => {
   const server = await startServer();
   const first = connectWs(server.port);
